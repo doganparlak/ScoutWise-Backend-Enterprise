@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 load_dotenv()
 
-from coach_pool_module.coach_pool import CoachPoolSearchIn, CoachPoolRow, search_coaches
+from coach_pool_module.coach_pool import CoachPoolSearchIn, CoachPoolRow, coach_filter_options, search_coaches
 from coach_pool_module.reports import router as coach_reports_router
 from coach_pool_module.portfolio import router as coach_portfolio_router
 from coach_pool_module.analysis import router as coach_analysis_router
@@ -2259,6 +2259,15 @@ def team_pool_search(
         return search_team_pool(db, payload.team, payload.country, payload.league, payload.limit, team_id=payload.teamId)
     except SportMonksError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/coach-pool/options")
+def coach_pool_options(
+    coachId: int | None = FastAPIQuery(default=None, gt=0),
+    user_id: str = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    return coach_filter_options(db, coachId)
 
 
 @app.post("/coach-pool/search", response_model=list[CoachPoolRow])

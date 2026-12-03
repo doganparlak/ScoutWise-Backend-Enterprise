@@ -351,7 +351,7 @@ def _distinct_player_highlight_metrics(metrics):
     return selected
 
 
-def _attach_player_highlight_metrics(players: list[dict[str, Any]], sample_size: int, ranked_only: bool = False) -> None:
+def _attach_player_highlight_metrics(players: list[dict[str, Any]], sample_size: int) -> None:
     """Pick three role-output metrics from each eligible player's per-90 sample.
 
     Positive selections are the player's strongest relative outputs in the
@@ -368,13 +368,8 @@ def _attach_player_highlight_metrics(players: list[dict[str, Any]], sample_size:
         scored = []
         risk_scored = []
         for metric in player.get("per90_metrics") or []:
-            if ranked_only:
-                rank = metric.get("competition_rank") or {}
-                total = rank.get("total_players", 0)
-                if (total < 5 or not 1 <= rank.get("position", 0) <= total
-                    or (metric.get("recorded_minutes") or 0) < _PLAYER_METRIC_MIN_RECORDED_MINUTES):
-                    continue
-            if (not _highlight_metric_eligible(metric, sample_size)
+            if (float(metric.get("recorded_minutes") or 0) < _PLAYER_METRIC_MIN_RECORDED_MINUTES
+                or not _highlight_metric_eligible(metric, sample_size)
                 or str(metric.get("name") or "") in _PLAYER_HIGHLIGHT_EXCLUDED_METRICS
                 or str(metric.get("name") or "").casefold() in _PLAYER_INSIGHT_EXCLUDED_METRICS):
                 continue
@@ -409,8 +404,8 @@ def _attach_player_highlight_metrics(players: list[dict[str, Any]], sample_size:
         )
 
 
-def _select_player_highlights(players, sample_size, *, ranked_only=False):
-    _attach_player_highlight_metrics(players, sample_size, ranked_only=ranked_only)
+def _select_player_highlights(players, sample_size):
+    _attach_player_highlight_metrics(players, sample_size)
     rating_order = sorted(
         [player for player in players if _interpretation_metrics(player, 'featured', sample_size)],
         key=lambda item: (-item["average_rating"], -item["minutes"], item["player_name"]),

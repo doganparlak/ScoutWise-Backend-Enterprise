@@ -175,10 +175,11 @@ def enrich_player_comparison(usage, fixture):
             scope = 'qualifying' if int(fixture['league']['id']) in EUROPEAN_LEAGUES and stage_scope(fixture.get('stage') or {}) == 'qualifying' else 'overall'
             try:
                 ranks = cached_player_ranks(int(fixture['league']['id']),int(fixture['season']['id']),scope,int(cutoff.timestamp())//60,
-                    players=[(team['team_id'], player['player_id']) for team in data['teams'] for player in team.get('players') or []])
+                    players=[(team['team_id'], player['player_id']) for team in data['teams'] for player in team.get('players') or []],
+                    appearance_divisor=3)
             except SQLAlchemyError:
                 pass  # Selected-match comparisons remain usable without league ranks.
-        ranked_summaries = {}
+        performance_summaries = {}
         for team in data['teams']:
             saved_team = next((item for item in usage.get('teams') or [] if item['team_id'] == team['team_id']), {})
             summary = saved_team.get('performance_summary') or {}
@@ -223,11 +224,14 @@ def enrich_player_comparison(usage, fixture):
                     goals = next((round(m['value'] * (m.get('recorded_minutes') or 0) / 90)
                                   for m in metrics if m['name'] == 'Goals'), 0)
                 candidates.append({**player, 'goals': goals, 'per90_metrics': metrics})
-            ranked_summaries[team['team_id']] = _select_player_highlights(
-                candidates, team['sample_size'], ranked_only=True)
+            if candidates:
+                # Competition ranks describe the selected metrics without deciding who stands out.
+                performance = _select_player_highlights(candidates, team['sample_size'])
+                if performance['featured_players'] or performance['development']:
+                    performance_summaries[team['team_id']] = performance
         return {**usage, 'player_comparison': data, 'teams': [
-            {**team, 'performance_summary': ranked_summaries[team['team_id']]}
-            if team['team_id'] in ranked_summaries else team
+            {**team, 'performance_summary': performance_summaries[team['team_id']]}
+            if team['team_id'] in performance_summaries else team
             for team in usage.get('teams') or []
         ]}
     except (SQLAlchemyError, ValueError, KeyError, TypeError):

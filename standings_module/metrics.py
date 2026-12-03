@@ -69,9 +69,9 @@ _PLAYER_NAMES.update({'turnovers': 'Turn Over', 'turnover': 'Turn Over',
 PLAYER_AWARD_METRICS = PLAYER_COUNT_METRICS | PLAYER_RATE_METRICS.keys()
 
 
-def player_metric_result(player, team_matches, name, mode='total'):
+def player_metric_result(player, team_matches, name, mode='total', *, appearance_divisor=2):
     """Shared eligibility/value rules for metric awards and player leaderboards."""
-    if player['appearances'] * 2 < team_matches:
+    if player['appearances'] * appearance_divisor < team_matches:
         return None
     total = player['metricTotals'].get(name)
     if not total or not total['matchesCovered'] or total['matchesCovered'] * 5 < team_matches:

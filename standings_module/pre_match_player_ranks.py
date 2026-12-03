@@ -8,7 +8,7 @@ from .metrics import Aggregate, VERSION
 from .stages import EUROPEAN_LEAGUES
 
 
-def cached_player_ranks(league, season, scope, minute, mode="per90", *, players, distributions=None):
+def cached_player_ranks(league, season, scope, minute, mode="per90", *, players, distributions=None, appearance_divisor=2):
     """Return only requested ranks; shared SQL caches never retain league maps in RAM."""
     from .player_rankings import CACHE_VERSION, snapshot
     from .metrics import _hide_incomplete_attempts
@@ -36,27 +36,34 @@ def cached_player_ranks(league, season, scope, minute, mode="per90", *, players,
         return None if result is None else {(r['team_id'], r['player_id']): r['metrics'] for r in result}
 
     with benchmark_engine.begin() as db:
-        saved = db.execute(text("""SELECT 1 FROM enterprise_league_player_rankings
-            WHERE league_id=:l AND season_id=:s AND scope=:sc
-            AND calculation_version=:version AND source_computed_at<=:cutoff"""), args).scalar()
-        if saved:
-            db.execute(text('SELECT scoutwise_ensure_league_rank_rows_v1(:l,:s,:sc)'), args)
-            db.execute(text('SELECT scoutwise_ensure_league_rank_distributions_v1(:l,:s,:sc)'), args)
-            result = selected(db)
-            if result is not None:
-                return result
+        if appearance_divisor == 2:
+            saved = db.execute(text("""SELECT 1 FROM enterprise_league_player_rankings
+                WHERE league_id=:l AND season_id=:s AND scope=:sc
+                AND calculation_version=:version AND source_computed_at<=:cutoff"""), args).scalar()
+            if saved:
+                db.execute(text('SELECT scoutwise_ensure_league_rank_rows_v1(:l,:s,:sc)'), args)
+                db.execute(text('SELECT scoutwise_ensure_league_rank_distributions_v1(:l,:s,:sc)'), args)
+                result = selected(db)
+                if result is not None:
+                    return result
         summary = db.execute(text("""SELECT computed_at,status FROM league_season_summaries
             WHERE league_id=:l AND season_id=:s FOR SHARE NOWAIT"""), args).mappings().first()
         if not summary or summary['computed_at'] is None or summary['status'] != 'ready':
             return {}
         # Fingerprint the exact historical input, including corrections, without
         # downloading player contributions on a cache hit.
-        fingerprint = db.execute(text("""SELECT md5(COALESCE(string_agg(
+        fingerprint, latest_match = db.execute(text("""SELECT md5(COALESCE(string_agg(
             concat_ws(':',fixture_id,calculation_version,extract(epoch FROM fetched_at),
-                source_fingerprint,coverage->>'scope'),',' ORDER BY kickoff_at,fixture_id),''))
+                source_fingerprint,coverage->>'scope'),',' ORDER BY kickoff_at,fixture_id),'')), max(kickoff_at)
             FROM league_match_contributions WHERE league_id=:l AND season_id=:s
-            AND included_in_aggregation=TRUE AND kickoff_at<:cutoff"""), args).scalar()
-        args['sc'] = f'pre_match:{scope}:{minute}:{fingerprint}'
+            AND included_in_aggregation=TRUE AND kickoff_at<:cutoff"""), args).one()
+        if appearance_divisor == 2:
+            args.update(sc=f'pre_match:{scope}:{minute}:{fingerprint}', published=cutoff)
+        else:
+            if latest_match is None:
+                return {}
+            # Keep relaxed pools separate and reuse them for identical match windows.
+            args.update(sc=f'pre_match:{scope}:1of{appearance_divisor}:{fingerprint}', published=latest_match)
         db.execute(text("""SELECT pg_advisory_xact_lock(hashtextextended(
             'scoutwise-pre-match-history:'||CAST(:l AS text)||':'||CAST(:s AS text)||':'||:sc,0))"""), args)
         exists = db.execute(text("""SELECT 1 FROM scoutwise_league_rank_meta_v1
@@ -79,10 +86,10 @@ def cached_player_ranks(league, season, scope, minute, mode="per90", *, players,
                 aggregate.add(row)
             for player in aggregate.players.values():
                 _hide_incomplete_attempts(player['metricTotals'], player.get('_rate_inputs') or {})
-            args['payload'] = json.dumps(snapshot(aggregate))
+            args['payload'] = json.dumps(snapshot(aggregate, appearance_divisor=appearance_divisor))
             del aggregate
             db.execute(text("""SELECT scoutwise_store_league_rank_rows_v1(
-                :l,:s,:sc,:cutoff,:version,CAST(:payload AS jsonb))"""), args)
+                :l,:s,:sc,:published,:version,CAST(:payload AS jsonb))"""), args)
             del args['payload']
         db.execute(text("""UPDATE scoutwise_league_rank_meta_v1 SET last_used_at=NOW()
             WHERE league_id=:l AND season_id=:s AND scope=:sc

@@ -36,23 +36,23 @@ def ensure_schema():
         _READY = True
 
 
-def snapshot(aggregate):
+def snapshot(aggregate, *, appearance_divisor=2):
     """Store each player once, with compact eligible metric values; no network."""
     players = []
     supported = set()
     for player in aggregate.players.values():
         team = aggregate.teams[str(player['teamId'])]
         metrics = {}
-        if player['ratedAppearances'] and player['appearances'] * 2 >= team['matches']:
+        if player['ratedAppearances'] and player['appearances'] * appearance_divisor >= team['matches']:
             value = player['ratingSum'] / player['ratedAppearances']
             metrics['Rating'] = {'value': value, 'perMatch': value, 'per90': value, 'matchesCovered': player['ratedAppearances']}
         for name in sorted(PLAYER_AWARD_METRICS):
-            result = player_metric_result(player, team['matches'], name)
+            result = player_metric_result(player, team['matches'], name, appearance_divisor=appearance_divisor)
             if result is None:
                 continue
             value, total = result
-            per_match, _ = player_metric_result(player, team['matches'], name, 'perMatch')
-            per90 = player_metric_result(player, team['matches'], name, 'per90')
+            per_match, _ = player_metric_result(player, team['matches'], name, 'perMatch', appearance_divisor=appearance_divisor)
+            per90 = player_metric_result(player, team['matches'], name, 'per90', appearance_divisor=appearance_divisor)
             metrics[name] = {'value': value, 'perMatch': per_match, 'per90': per90[0] if per90 else None,
                              'minutesCovered': total.get('minutesCovered'), 'matchesCovered': total['matchesCovered']}
             if name in PLAYER_RATE_METRICS:
