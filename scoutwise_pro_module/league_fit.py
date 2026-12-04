@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from report_module.analysis_quality import generate_grounded
+from report_module.percentiles import MIN_PEERS
 from report_module.position_groups import comparison_groups, comparison_role_groups, ROLE_GROUP
 from scoutwise_pro_module.comparison_insights import DiscoveryAnalysisContext, DISCOVERY_CONTEXT_PROMPT
 import json
@@ -32,6 +33,8 @@ class LeagueFitMetric(BaseModel):
     def finite_values(self):
         if not all(math.isfinite(value) for value in self.values):
             raise ValueError('Non-finite metric')
+        if self.cohortSize < MIN_PEERS:
+            self.percentile = None
         return self
 
 class LeagueFitCategory(ComparisonCategoryEvidence):

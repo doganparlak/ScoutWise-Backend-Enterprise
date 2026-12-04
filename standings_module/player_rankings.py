@@ -14,7 +14,8 @@ from .metrics import (Aggregate, AVERAGES, LOWER_BETTER, PLAYER_AWARD_METRICS,
 from .periods import select_completed_periods
 from .stages import EUROPEAN_LEAGUES, SCOPES
 
-CACHE_VERSION = 4
+CACHE_VERSION = 5
+LEADERBOARD_APPEARANCE_DIVISOR = 3
 _READY = False
 _LOCK = Lock()
 
@@ -88,7 +89,8 @@ def save_snapshot(db, job, scope, aggregate, source_computed_at=None, period_awa
         ON CONFLICT (league_id,season_id,scope) DO UPDATE SET calculation_version=EXCLUDED.calculation_version,
         source_computed_at=EXCLUDED.source_computed_at,payload=EXCLUDED.payload'''),
         {**job, 'scope': scope, 'version': CACHE_VERSION, 'computed': source_computed_at,
-         'payload': json.dumps({**snapshot(aggregate), 'period_awards': period_awards or {}}, allow_nan=False)})
+         'payload': json.dumps({**snapshot(aggregate, appearance_divisor=LEADERBOARD_APPEARANCE_DIVISOR),
+                                'period_awards': period_awards or {}}, allow_nan=False)})
 
 
 PLAYER_PRESETS = {
@@ -291,10 +293,28 @@ def request_rankings(db, league_id, season_id, scope=None, metric='Rating', mode
             ready = ranking_db.execute(text("SELECT public.scoutwise_ensure_league_rank_rows_v1(:league,:season,:scope)"), params).scalar_one()
             if not ready:
                 return empty
-            page = ranking_db.execute(text("""SELECT public.scoutwise_league_player_page_v1(
-                :league,:season,:scope,:metric,:mode,:direction,:offset,:limit,:period)"""),
+            # The page uses the wider leaderboard pool. Keep the season award
+            # based on players who appeared in at least half of club matches.
+            page = ranking_db.execute(text("""WITH page AS (
+                SELECT public.scoutwise_league_player_page_v1(
+                    :league,:season,:scope,:metric,:mode,:direction,:offset,:limit,:period) AS data
+            )
+            SELECT CASE WHEN data ? 'error' THEN data ELSE data || jsonb_build_object('season_winner', (
+                SELECT public.scoutwise_league_award_row_v1(
+                    r.profile, r.metrics->:metric, data->'metric', :mode, 1, score.value)
+                FROM public.scoutwise_league_rank_rows_v1 r
+                CROSS JOIN LATERAL (SELECT (r.metrics->:metric->>:field)::float8 AS value) score
+                WHERE r.league_id=:league AND r.season_id=:season AND r.scope=:scope
+                  AND score.value IS NOT NULL
+                  AND (r.profile->>'appearances')::integer * 2 >= (r.profile->>'teamMatches')::integer
+                ORDER BY CASE WHEN data->'metric'->>'direction'='asc' THEN score.value END ASC,
+                         CASE WHEN data->'metric'->>'direction'<>'asc' THEN score.value END DESC,
+                         (r.metrics->:metric->>'matchesCovered')::float8 DESC, r.minutes DESC, r.player_id, r.team_id
+                LIMIT 1
+            )) END FROM page"""),
                 {**params, 'metric': metric, 'mode': mode, 'direction': direction, 'offset': offset,
-                 'limit': limit, 'period': chosen.isoformat() if chosen else None}).scalar_one()
+                 'limit': limit, 'period': chosen.isoformat() if chosen else None,
+                 'field': {'total': 'value', 'perMatch': 'perMatch', 'per90': 'per90'}[mode]}).scalar_one()
     if page.get('error') == 'unsupported_metric':
         raise ValueError('Unsupported player metric for this league')
     if page.get('error'):

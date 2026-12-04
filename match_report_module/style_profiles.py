@@ -4,7 +4,7 @@ from math import isfinite
 
 from report_module.attacking_styles import select_team_styles
 
-VERSION = 7
+VERSION = 8
 TASKS = {
     'attack': [('Goals',1.3,'finishing'),('Expected Goals',1,'finishing'),('Shots Total',1,'shots'),
                ('Key Passes',1.2,'creation'),('Expected Assists',1,'creation'),('Assists',1.1,'assists'),
@@ -115,7 +115,8 @@ def _attach_percentiles(report, profiles):
         team_ranks = {}
     try:
         player_ranks = cached_player_ranks(league_id, season_id, scope, int(cutoff.timestamp()) // 60,
-                                           mode='perMatch', players=targets, distributions=player_distributions)
+                                           mode='perMatch', players=targets, distributions=player_distributions,
+                                           appearance_divisor=3)
     except (SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError, KeyError):
         player_ranks = {}
 

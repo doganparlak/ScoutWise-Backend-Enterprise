@@ -7,12 +7,14 @@ from bisect import bisect_left, bisect_right
 import re
 
 from fastapi import HTTPException
+from report_module.percentiles import MIN_PEERS
 from scoutwise_pro_module.discovery import ALIASES, BUNDLES, player_metrics
 from scoutwise_pro_module.similarity_weights import feature_weights
 from scoutwise_pro_module.team_fit import eligible_roles
 
 METRICS = {name.lstrip('-') for names in BUNDLES.values() for name in names}
 NEGATIVE = {name[1:] for names in BUNDLES.values() for name in names if name.startswith('-')}
+COVERED_AVERAGES = frozenset({'Shooting Performance'})
 BANDS = ((60, 'strong'), (50, 'conditional'), (40, 'limited'), (0, 'weak'))
 VERDICT_LABELS = {
     'very_strong': {'tr': 'Üstün uyum', 'en': 'Superior fit'},
@@ -42,18 +44,19 @@ CANONICAL.update({metric_key(alias): name for name, aliases in ALIASES.items() f
 def profile_metrics(profile):
     canonical = {CANONICAL[metric_key(key)]: value for key, value in profile.items() if metric_key(key) in CANONICAL}
     canonical['match_count'] = profile.get('match_count')
-    return player_metrics(canonical)
+    return player_metrics(canonical, fixed_units=COVERED_AVERAGES)
 
 
 def weighted_verdict(candidate, cohort):
     roles = eligible_roles(candidate)
     values = profile_metrics(candidate)
     peers = [profile_metrics(peer) for peer in cohort]
-    return weighted_percentile_verdict(values, peers, roles)
+    return weighted_percentile_verdict(values, peers, roles, minimum_peers=MIN_PEERS,
+                                       covered_averages=COVERED_AVERAGES)
 
 
-def weighted_percentile_verdict(values, peers, roles):
-    """Already normalized per-90 measurements; never compare team totals."""
+def weighted_percentile_verdict(values, peers, roles, *, minimum_peers=1, covered_averages=()):
+    """Compare normalized player measurements on their existing bases."""
     def canonical(values):
         return {CANONICAL[metric_key(key)]: value for key, value in values.items()
                 if metric_key(key) in CANONICAL and isinstance(value, (float, int))}
@@ -61,7 +64,8 @@ def weighted_percentile_verdict(values, peers, roles):
     peers = [canonical(peer) for peer in peers]
     distributions = {metric: sorted(peer[metric] for peer in peers if metric in peer)
                      for metric in values}
-    distributions = {metric: population for metric, population in distributions.items() if population}
+    distributions = {metric: population for metric, population in distributions.items()
+                     if len(population) >= minimum_peers}
     weights = feature_weights(values, distributions, roles)
     # Keep missing evidence from silently producing a decisive verdict from a
     # tiny fraction of the role profile. Use similarity's 70% weighted coverage.
@@ -82,5 +86,7 @@ def weighted_percentile_verdict(values, peers, roles):
             'roleShares': roles, 'metricWeights': weights, 'percentiles': percentiles,
             'metricEvidence': [{'metric': metric, 'values': [values[metric], sum(distributions[metric]) / len(distributions[metric])],
                                 'percentile': percentiles[metric], 'weight': weights[metric],
-                                'lowerIsBetter': metric in NEGATIVE, 'unit': 'percentage' if '%' in metric else 'per90'}
+                                'lowerIsBetter': metric in NEGATIVE,
+                                'unit': ('coveredAverage' if metric in covered_averages else
+                                         'percentage' if '%' in metric else 'per90')}
                                for metric in weights]}

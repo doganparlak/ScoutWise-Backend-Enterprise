@@ -11,9 +11,9 @@ from report_module.team_findings import CATALOG, number
 from standings_module.comparison_ranks import canonical_metric_name, competition_ranks
 from standings_module.metrics import kickoff
 from standings_module.stages import EUROPEAN_LEAGUES, stage_scope
-from standings_module.team_derived import MIRRORS
+from standings_module.team_derived import BALANCES, MIRRORS, number as signed_number
 
-VERSION = 9
+VERSION = 10
 _LOG = logging.getLogger(__name__)
 
 
@@ -39,12 +39,17 @@ def _family(name):
 
 
 def _match_metrics(team):
-    return {
-        canonical_metric_name(row['name']): {'value': value, 'matches_covered': 1}
-        for rows in [*(team.get('categories') or {}).values(), team.get('expected_metrics') or []]
-        for row in rows if row.get('name') and not row.get('_inferred_zero')
-        and (value := number(row.get('value'))) is not None
-    }
+    metrics = {}
+    for rows in [*(team.get('categories') or {}).values(), team.get('expected_metrics') or []]:
+        for row in rows:
+            if not row.get('name') or row.get('_inferred_zero'):
+                continue
+            name = canonical_metric_name(row['name'])
+            read_value = signed_number if name in BALANCES else number
+            value = read_value(row.get('value'))
+            if value is not None:
+                metrics[name] = {'value': value, 'matches_covered': 1}
+    return metrics
 
 
 def _comparison_metrics(team, opponent):

@@ -161,7 +161,10 @@ def sanitize_percentages(content: Any) -> Any:
     if isinstance(content, dict):
         if isinstance(content.get("metrics_docs"), list):
             content = {**content, "metrics_docs": sanitize_scouting_documents(content["metrics_docs"])}
-        return {key: sanitize_percentages(value) for key, value in content.items()
+        # Team comparison rank entries contain positions and percentiles rather
+        # than the raw percentage value named by each metric key.
+        return {key: value if key == "match_team_comparison_ranks" else sanitize_percentages(value)
+                for key, value in content.items()
                 if not is_percentage(str(key)) or valid_metric(
                     str(key), value.get("value") if isinstance(value, dict) and "value" in value else value)}
     return content

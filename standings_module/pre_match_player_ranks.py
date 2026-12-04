@@ -8,9 +8,12 @@ from .metrics import Aggregate, VERSION
 from .stages import EUROPEAN_LEAGUES
 
 
+HISTORICAL_CACHE_VERSION = 4
+
+
 def cached_player_ranks(league, season, scope, minute, mode="per90", *, players, distributions=None, appearance_divisor=2):
     """Return only requested ranks; shared SQL caches never retain league maps in RAM."""
-    from .player_rankings import CACHE_VERSION, snapshot
+    from .player_rankings import snapshot
     from .metrics import _hide_incomplete_attempts
     targets = sorted({(int(team), int(player)) for team, player in players})
     if not targets:
@@ -18,7 +21,7 @@ def cached_player_ranks(league, season, scope, minute, mode="per90", *, players,
     if mode not in {'total', 'perMatch', 'per90'}:
         raise ValueError('Unsupported ranking mode')
     cutoff = datetime.fromtimestamp(minute * 60, timezone.utc)
-    args = dict(l=league, s=season, sc=scope, cutoff=cutoff, version=CACHE_VERSION,
+    args = dict(l=league, s=season, sc=scope, cutoff=cutoff, version=HISTORICAL_CACHE_VERSION,
                 targets=json.dumps(targets), mode=mode)
 
     def selected(db):
@@ -39,7 +42,7 @@ def cached_player_ranks(league, season, scope, minute, mode="per90", *, players,
         if appearance_divisor == 2:
             saved = db.execute(text("""SELECT 1 FROM enterprise_league_player_rankings
                 WHERE league_id=:l AND season_id=:s AND scope=:sc
-                AND calculation_version=:version AND source_computed_at<=:cutoff"""), args).scalar()
+                AND calculation_version=:version AND source_computed_at<=:cutoff FOR SHARE"""), args).scalar()
             if saved:
                 db.execute(text('SELECT scoutwise_ensure_league_rank_rows_v1(:l,:s,:sc)'), args)
                 db.execute(text('SELECT scoutwise_ensure_league_rank_distributions_v1(:l,:s,:sc)'), args)

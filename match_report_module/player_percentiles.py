@@ -4,7 +4,7 @@ from collections import defaultdict
 from sqlalchemy import text
 
 from report_module.percentiles import MIN_PEERS, NEGATIVE, rank
-from report_module.rate_evidence import add_sample, empty, key as rate_key, rate_value
+from report_module.rate_evidence import CUSTOM, add_sample, empty, key as rate_key, rate_value
 from standings_module.metrics import AVERAGES, PLAYER_COUNT_METRICS, kickoff, numeric
 from standings_module.stages import EUROPEAN_LEAGUES, stage_scope
 from team_portfolio_module.percentiles import MIN_MINUTES, _RATE_LIMITS, build_profiles
@@ -36,11 +36,15 @@ def match_values(lineup):
             metrics[name] = {'matchValue': value * 90 / minutes, 'basis': 'per90', 'lowerIsBetter': name in NEGATIVE}
     evidence = empty()
     add_sample(evidence, {name: value for name, value in observations.values()})
-    for name, minimum in _RATE_LIMITS.items():
-        state = evidence['rates'].get(rate_key(name))
+    for name in _RATE_LIMITS:
+        key = rate_key(name)
+        state = evidence['rates'].get(key)
         value = rate_value(name, state)
-        if value is not None and state['denominator'] >= minimum:
-            metrics[name] = {'matchValue': value, 'basis': 'percentage', 'lowerIsBetter': False}
+        if value is not None:
+            sample = {'attempts': state['denominator']}
+            if key not in CUSTOM:
+                sample['successes'] = state['numerator']
+            metrics[name] = {'matchValue': value, 'basis': 'percentage', 'lowerIsBetter': False, 'rateSample': sample}
     rating = observations.get('rating', ('', 0))[1]
     if 0 < rating <= 10:
         metrics['Rating'] = {'matchValue': rating, 'basis': 'rating', 'lowerIsBetter': False}
