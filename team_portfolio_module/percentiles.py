@@ -23,6 +23,7 @@ from standings_module.metrics import VERSION, AVERAGES, PLAYER_COUNT_METRICS, nu
 from standings_module.stages import EUROPEAN_LEAGUES
 
 MIN_MINUTES = 90
+SHOOTING_PERFORMANCE = 'Shooting Performance'
 
 router = APIRouter()
 _ALIASES = {'Successful Crosses (%)': 'Accurate Crosses (%)',
@@ -50,7 +51,7 @@ class CacheNotReady(RuntimeError):
     pass
 
 
-def build_profiles(rows, positions, emit=None):
+def build_profiles(rows, positions, emit=None, *, include_shooting_performance=False):
     """One player per competition, combining club stints before calculating rates."""
     profiles = {}
     for row in rows:
@@ -99,6 +100,11 @@ def build_profiles(rows, positions, emit=None):
             if total['minutes'] >= MIN_MINUTES and not total['missingMinutes']:
                 values[name] = {'value': total['sum'] * 90 / total['minutes'], 'basis': 'per90',
                                 'lowerIsBetter': name in NEGATIVE, 'recordedMinutes': total['minutes']}
+        if include_shooting_performance:
+            measured = profile['rate_inputs']['counts'].get(rate_key(SHOOTING_PERFORMANCE))
+            if measured and measured['covered'] > 0:
+                values[SHOOTING_PERFORMANCE] = {'value': measured['sum'] / measured['covered'],
+                                                'basis': 'coveredAverage', 'lowerIsBetter': False}
         for name, minimum in _RATE_LIMITS.items():
             state = profile['rate_inputs']['rates'].get(rate_key(name))
             value = rate_value(name, state)

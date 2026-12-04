@@ -7,8 +7,10 @@ from report_module.percentiles import MIN_PEERS, NEGATIVE, rank
 from report_module.rate_evidence import CUSTOM, add_sample, empty, key as rate_key, rate_value
 from standings_module.metrics import AVERAGES, PLAYER_COUNT_METRICS, kickoff, numeric
 from standings_module.stages import EUROPEAN_LEAGUES, stage_scope
-from team_portfolio_module.percentiles import MIN_MINUTES, _RATE_LIMITS, build_profiles
+from team_portfolio_module.percentiles import MIN_MINUTES, SHOOTING_PERFORMANCE, _RATE_LIMITS, build_profiles
 
+SHOOTING_PERFORMANCE_KEY = rate_key(SHOOTING_PERFORMANCE)
+SHOOTING_PERFORMANCE_ALIAS = rate_key('Shooting Performance (SP)')
 VOLUME_METRICS = {rate_key(name): name for name in PLAYER_COUNT_METRICS - AVERAGES}
 
 
@@ -24,9 +26,12 @@ def match_values(lineup):
                 continue
             if name == 'Blocked Shots' and item.get('source_name') != 'Shots Blocked':
                 continue  # Match the standings exclusion of the shooter's blocked attempts.
+            key = rate_key(name)
+            if key == SHOOTING_PERFORMANCE_ALIAS:
+                key = SHOOTING_PERFORMANCE_KEY
             value = numeric(item.get('value'))
-            if value is not None and value >= 0:
-                observations.setdefault(rate_key(name), (name, value))
+            if value is not None and (value >= 0 or key == SHOOTING_PERFORMANCE_KEY):
+                observations.setdefault(key, (name, value))
     minutes = observations.get('minutes_played', ('', 0))[1]
     if minutes <= 0:
         return {}
@@ -34,6 +39,9 @@ def match_values(lineup):
     for key, (_, value) in observations.items():
         if name := VOLUME_METRICS.get(key):
             metrics[name] = {'matchValue': value * 90 / minutes, 'basis': 'per90', 'lowerIsBetter': name in NEGATIVE}
+    if shooting_performance := observations.get(SHOOTING_PERFORMANCE_KEY):
+        metrics[SHOOTING_PERFORMANCE] = {'matchValue': shooting_performance[1],
+                                         'basis': 'coveredAverage', 'lowerIsBetter': False}
     evidence = empty()
     add_sample(evidence, {name: value for name, value in observations.values()})
     for name in _RATE_LIMITS:
@@ -121,7 +129,7 @@ def match_player_percentiles(db, content, fixture_payload):
              (:scope='overall' AND coverage->>'scope' IN ('league','knockout')))""")
         .execution_options(stream_results=True, yield_per=20), params).mappings()
     try:
-        profiles = build_profiles(rows, positions)
+        profiles = build_profiles(rows, positions, include_shooting_performance=True)
     finally:
         rows.close()
     if not profiles:
