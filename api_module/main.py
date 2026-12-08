@@ -852,9 +852,10 @@ def pro_similar_players(payload: SimilarPlayersIn, user_id: str = Depends(requir
 
 @app.post("/pro/discovery")
 def pro_discovery(payload: DiscoveryIn, user_id: str = Depends(require_auth), accept_language: str | None = Header(default=None), db: Session = Depends(get_db)):
-    with meter_usage(db, user_id, "player_discovery"):
+    with meter_usage(db, user_id, "player_discovery") as usage:
         result = discover_players(db, user_id, payload, accept_language)
         enrich_player_rows(db, result["players"])
+        usage.consume = bool(result["players"])
         return result
 
 
