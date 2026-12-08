@@ -229,28 +229,38 @@ def get_bearer_token(authorization: Optional[str]) -> str:
     return authorization.split(" ", 1)[1].strip()
 
 
-def require_auth(authorization: Optional[str] = Header(None)) -> str:
+def _enterprise_session(authorization: Optional[str]) -> dict:
     token = get_bearer_token(authorization)
-    db = SessionLocal()
-    try:
+    with SessionLocal() as db:
         row = db.execute(
-            text(
-                """
-                SELECT user_id
-                FROM enterprise_sessions
-                WHERE token = :token
-                  AND revoked_at IS NULL
-                  AND expires_at > NOW()
-                """
-            ),
+            text("""
+                SELECT session.user_id, EXISTS (
+                    SELECT 1 FROM public.enterprise_auth_allowlist AS permission
+                    WHERE lower(permission.email) = lower(account.email) AND permission.is_active
+                ) AS agreement
+                FROM public.enterprise_sessions AS session
+                JOIN public.enterprise_users AS account ON account.id = session.user_id
+                WHERE session.token = :token
+                  AND session.revoked_at IS NULL
+                  AND session.expires_at > NOW()
+            """),
             {"token": token},
         ).mappings().first()
-    finally:
-        db.close()
-
     if not row:
         raise HTTPException(status_code=401, detail="Invalid token")
-    return str(row["user_id"])
+    return dict(row)
+
+
+def require_auth(authorization: Optional[str] = Header(None)) -> str:
+    return str(_enterprise_session(authorization)["user_id"])
+
+
+def require_agreement_for_unmetered_action(authorization: Optional[str] = Header(None)) -> str:
+    account = _enterprise_session(authorization)
+    # These actions need usage enforcement before they are enabled for individual accounts.
+    if not account["agreement"]:
+        raise HTTPException(status_code=403, detail="Bu işlem bireysel hesaplarda henüz kullanıma açık değil.")
+    return str(account["user_id"])
 
 
 def revoke_session(db: Session, token: str) -> None:
@@ -339,12 +349,13 @@ def verify_email_code(
     if not row:
         return None
 
-    db.execute(
-        text(f"UPDATE {table} SET consumed_at = NOW() WHERE id = :id"),
+    consumed = db.execute(
+        text(f"UPDATE {table} SET consumed_at = NOW() WHERE id = :id AND consumed_at IS NULL RETURNING user_id"),
         {"id": row["id"]},
-    )
-    db.commit()
-    return str(row["user_id"])
+    ).scalar_one_or_none()
+    if purpose != "signup":
+        db.commit()
+    return str(consumed) if consumed is not None else None
 
 
 def _code_table_for_purpose(purpose: str) -> str:

@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import json
-import uuid
 from typing import Any
 
 from fastapi import HTTPException, Response, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from api_module.enterprise_usage import UsageReservation, commit_usage_work
 from api_module.models import EnterpriseTacticBoardIn, EnterpriseTacticBoardOut
 
 
@@ -61,8 +61,9 @@ def list_tactic_boards(db: Session, user_id: str) -> list[EnterpriseTacticBoardO
     return [tactic_board_out(row) for row in rows]
 
 
-def create_tactic_board(db: Session, user_id: str, payload: EnterpriseTacticBoardIn) -> EnterpriseTacticBoardOut:
-    board_id = str(uuid.uuid4())
+def create_tactic_board(
+    db: Session, user_id: str, payload: EnterpriseTacticBoardIn, *, board_id: str, usage: UsageReservation
+) -> EnterpriseTacticBoardOut:
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Board name is required")
@@ -80,13 +81,17 @@ def create_tactic_board(db: Session, user_id: str, payload: EnterpriseTacticBoar
                 "board_data": _board_json(payload),
             },
         )
-        db.commit()
+        commit_usage_work(db, usage)
     except Exception as exc:
         db.rollback()
         if _is_duplicate_name_error(exc):
             raise HTTPException(status_code=409, detail="Board name already exists") from exc
         raise
 
+    return get_tactic_board(db, user_id, board_id)
+
+
+def get_tactic_board(db: Session, user_id: str, board_id: str) -> EnterpriseTacticBoardOut | None:
     row = db.execute(
         text("""
         SELECT id, name, formation, board_data, created_at, updated_at
@@ -95,7 +100,7 @@ def create_tactic_board(db: Session, user_id: str, payload: EnterpriseTacticBoar
         """),
         {"id": board_id, "user_id": user_id},
     ).mappings().first()
-    return tactic_board_out(row)
+    return tactic_board_out(row) if row else None
 
 
 def update_tactic_board(db: Session, user_id: str, board_id: str, payload: EnterpriseTacticBoardIn) -> EnterpriseTacticBoardOut:

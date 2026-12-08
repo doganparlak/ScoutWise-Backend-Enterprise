@@ -18,6 +18,19 @@ from sqlalchemy.orm import Session
 
 load_dotenv()
 
+from api_module.enterprise_usage import (
+    commit_usage_work,
+    enterprise_account_access,
+    enterprise_usage_snapshot,
+    grant_enterprise_welcome_usage,
+    is_enterprise_admin,
+    meter_usage,
+    player_usage_key,
+    require_player_usage,
+    usage_ledger_available,
+)
+from api_module.iyzico_sandbox import router as iyzico_sandbox_router
+from api_module.iyzico_orders import router as iyzico_orders_router
 from coach_pool_module.coach_pool import CoachPoolSearchIn, CoachPoolRow, coach_filter_options, search_coaches
 from coach_pool_module.reports import router as coach_reports_router
 from coach_pool_module.portfolio import router as coach_portfolio_router
@@ -111,6 +124,7 @@ from api_module.utilities import (
     get_bearer_token,
     now_utc,
     require_auth,
+    require_agreement_for_unmetered_action,
 )
 from player_pool_module.entity_images import ImageLookupBatch, resolve_images, enrich_player_rows
 from player_pool_module.player_pool import get_player_pool_filter_options, search_players
@@ -134,7 +148,7 @@ from player_comp_season_module import (
     get_season_player_nationalities,
     search_season_players,
 )
-from tactic_board_module.tactic_board import create_tactic_board, delete_tactic_board, list_tactic_boards, update_tactic_board, search_tactic_teams
+from tactic_board_module.tactic_board import create_tactic_board, get_tactic_board, delete_tactic_board, list_tactic_boards, update_tactic_board, search_tactic_teams
 from potential_form_module.form import reveal_player_form
 from potential_form_module.potential import reveal_player_potential
 from report_module.report import generate_report_content, with_scouting_phase_evidence
@@ -202,34 +216,53 @@ def msg(key: str, lang: str | None) -> str:
     return MESSAGES[key][preferred]
 
 
-ENTERPRISE_ADMIN_EMAILS = {"dgnprlk@gmail.com", "cemzengin@gmail.com"}
+def lock_enterprise_signup_email(db: Session, email: str) -> None:
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended('enterprise-signup:' || lower(:email), 0))"),
+        {"email": email},
+    )
 
 
-def is_enterprise_email_allowed(db: Session, email: str) -> bool:
-    row = db.execute(
-        text(
-            """
-            SELECT 1
-            FROM enterprise_auth_allowlist
-            WHERE lower(email) = lower(:email)
-              AND is_active = TRUE
-            LIMIT 1
-            """
-        ),
-        {"email": email.strip()},
-    ).first()
-    return bool(row)
+def require_enterprise_signup_allowlist(db: Session, email: str, language: str | None) -> None:
+    allowed = db.execute(
+        text("""
+            SELECT EXISTS (
+                SELECT 1 FROM public.enterprise_auth_allowlist
+                WHERE is_active AND lower(email) = lower(:email)
+            )
+        """),
+        {"email": email},
+    ).scalar_one()
+    if not allowed:
+        raise HTTPException(status_code=403, detail=msg("signup_not_allowed", language))
+
+
+def check_enterprise_signup_code_interval(db: Session, email: str, language: str) -> None:
+    sent_recently = db.execute(
+        text("""
+            SELECT EXISTS (
+                SELECT 1 FROM public.enterprise_email_verification_codes
+                WHERE lower(email) = lower(:email)
+                  AND created_at > NOW() - INTERVAL '30 seconds'
+            )
+        """),
+        {"email": email},
+    ).scalar_one()
+    if sent_recently:
+        message = (
+            "Doğrulama kodunu yeniden istemeden önce 30 saniye bekle."
+            if language == "tr" else "Wait 30 seconds before requesting another verification code."
+        )
+        raise HTTPException(status_code=429, detail=message, headers={"Retry-After": "30"})
 
 
 def require_enterprise_admin(db: Session, user_id: str, accept_language: str | None = None) -> None:
-    row = db.execute(
-        text("SELECT email FROM enterprise_users WHERE id = :id"),
-        {"id": user_id},
-    ).mappings().first()
-    if not row or str(row["email"]).strip().lower() not in ENTERPRISE_ADMIN_EMAILS:
+    if not is_enterprise_admin(db, user_id):
         raise HTTPException(status_code=403, detail=msg("admin_only", accept_language))
 
 app = FastAPI(title="ScoutWise Enterprise Backend")
+app.include_router(iyzico_sandbox_router)
+app.include_router(iyzico_orders_router)
 from api_module.report_center import router as report_center_router
 app.include_router(report_center_router)
 from api_module.dashboard_workspace import router as dashboard_workspace_router, ensure_dashboard_workspace, record_ready_report_open
@@ -811,21 +844,24 @@ def pro_similarity_eligibility(payload: SimilarPlayersIn, user_id: str = Depends
 
 @app.post("/pro/similar-players")
 def pro_similar_players(payload: SimilarPlayersIn, user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
-    result = similar_players(db, payload)
-    enrich_player_rows(db, [match["player"] for match in result["players"]])
-    return result
+    with meter_usage(db, user_id, "similar_players"):
+        result = similar_players(db, payload)
+        enrich_player_rows(db, [match["player"] for match in result["players"]])
+        return result
 
 
 @app.post("/pro/discovery")
 def pro_discovery(payload: DiscoveryIn, user_id: str = Depends(require_auth), accept_language: str | None = Header(default=None), db: Session = Depends(get_db)):
-    result = discover_players(db, user_id, payload, accept_language)
-    enrich_player_rows(db, result["players"])
-    return result
+    with meter_usage(db, user_id, "player_discovery"):
+        result = discover_players(db, user_id, payload, accept_language)
+        enrich_player_rows(db, result["players"])
+        return result
 
 
 @app.post("/pro/strategy-fit")
 def pro_strategy_fit(payload: StrategyFitIn, user_id: str = Depends(require_auth), accept_language: str | None = Header(default=None), db: Session = Depends(get_db)):
-    return strategy_fit(db, user_id, payload, accept_language)
+    with meter_usage(db, user_id, "strategy_fit"):
+        return strategy_fit(db, user_id, payload, accept_language)
 
 
 @app.post("/pro/league-fit/data")
@@ -835,7 +871,8 @@ def pro_league_fit_data(payload: LeagueFitIn, user_id: str = Depends(require_aut
 
 @app.post("/pro/league-fit")
 def pro_league_fit(payload: LeagueFitInsightsIn, user_id: str = Depends(require_auth), accept_language: str | None = Header(default=None), db: Session = Depends(get_db)):
-    return league_fit_insights(db, payload, accept_language)
+    with meter_usage(db, user_id, "league_fit"):
+        return league_fit_insights(db, payload, accept_language)
 
 
 @app.post("/pro/team-fit")
@@ -845,7 +882,8 @@ def pro_team_fit(
     accept_language: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    return get_team_fit(db, payload, accept_language)
+    with meter_usage(db, user_id, "team_fit"):
+        return get_team_fit(db, payload, accept_language)
 
 
 @app.post("/pro/comparison-insights")
@@ -855,6 +893,8 @@ def pro_comparison_insights(
     accept_language: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
+    action = "player_inspection" if len(payload.playerIds) == 1 else "player_comparison"
+    require_player_usage(db, user_id, action, payload.playerIds)
     return get_comparison_insights(db, payload, accept_language, user_id=user_id)
 
 
@@ -864,8 +904,16 @@ def pro_chat(
     user_id: str = Depends(require_auth),
     accept_language: str | None = Header(default=None),
     db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None),
 ):
-    return send_chat(db, user_id=user_id, payload=payload, accept_language=accept_language)
+    if payload.selected_player_id is None:
+        require_agreement_for_unmetered_action(authorization)
+        return send_chat(db, user_id=user_id, payload=payload, accept_language=accept_language)
+    key = f"{player_usage_key([payload.selected_player_id])}:{uuid.uuid4().hex}"
+    with meter_usage(db, user_id, "player_inspection", key) as usage:
+        result = send_chat(db, user_id=user_id, payload=payload, accept_language=accept_language)
+        usage.consume = bool(result.get("data", {}).get("players"))
+        return result
 
 
 @app.post("/pro/chat/reset")
@@ -915,15 +963,14 @@ def signup(
     email_norm = payload.email.strip()
     preferred = normalize_lang(payload.uiLanguage) or normalize_lang(accept_language) or "tr"
 
-    if not is_enterprise_email_allowed(db, email_norm):
-        raise HTTPException(status_code=403, detail=msg("signup_not_allowed", preferred))
-
     if not PASSWORD_RE.match(payload.password):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=msg("weak_pw", preferred),
         )
 
+    lock_enterprise_signup_email(db, email_norm)
+    require_enterprise_signup_allowlist(db, email_norm, preferred)
     existing = db.execute(
         text(
             """
@@ -938,6 +985,7 @@ def signup(
     if existing and existing["is_email_verified"]:
         raise HTTPException(status_code=400, detail=msg("email_registered", preferred))
 
+    check_enterprise_signup_code_interval(db, email_norm, preferred)
     password_hash = hash_pw(payload.password)
     user_id = None
 
@@ -976,8 +1024,6 @@ def signup(
         ).mappings().first()
         user_id = str(inserted["id"])
 
-    db.commit()
-
     code = create_email_code(db, user_id=user_id, email=email_norm, purpose="signup")
     send_email_code(email_norm, code, mail_type="signup", lang=preferred)
     return {"ok": True, "verificationRequired": True, "codeSent": True}
@@ -991,9 +1037,9 @@ def request_signup_code(
 ):
     email = body.email.strip()
     preferred = normalize_lang(accept_language) or "tr"
-    if not is_enterprise_email_allowed(db, email):
-        raise HTTPException(status_code=403, detail=msg("signup_not_allowed", preferred))
 
+    lock_enterprise_signup_email(db, email)
+    require_enterprise_signup_allowlist(db, email, preferred)
     row = db.execute(
         text(
             """
@@ -1011,6 +1057,7 @@ def request_signup_code(
         return {"ok": True}
 
     preferred = normalize_lang(accept_language) or normalize_lang(row["ui_language"]) or "tr"
+    check_enterprise_signup_code_interval(db, email, preferred)
     code = create_email_code(db, user_id=str(row["id"]), email=email, purpose="signup")
     send_email_code(email, code, mail_type="signup", lang=preferred)
     return {"ok": True}
@@ -1023,6 +1070,8 @@ def verify_signup_code(
     db: Session = Depends(get_db),
 ):
     email = body.email.strip()
+    lock_enterprise_signup_email(db, email)
+    require_enterprise_signup_allowlist(db, email, accept_language)
     user_id = verify_email_code(db, email=email, code=body.code.strip(), purpose="signup")
     if not user_id:
         raise HTTPException(status_code=400, detail=msg("invalid_or_expired_code", accept_language))
@@ -1038,6 +1087,8 @@ def verify_signup_code(
         ),
         {"id": user_id},
     )
+    if usage_ledger_available(db):
+        grant_enterprise_welcome_usage(db, user_id)
     db.commit()
 
     row = db.execute(
@@ -1062,7 +1113,7 @@ def verify_signup_code(
         },
     )
     db.commit()
-    return {"token": token, "user": user_row_to_dict(row)}
+    return {"token": token, "user": {**user_row_to_dict(row), **enterprise_usage_snapshot(db, user_id)}}
 
 
 
@@ -1078,7 +1129,7 @@ def auth_me(
     ).mappings().first()
     if not row:
         raise HTTPException(status_code=401, detail="Invalid token")
-    return {"token": "", "user": user_row_to_dict(row)}
+    return {"token": "", "user": {**user_row_to_dict(row), **enterprise_usage_snapshot(db, user_id)}}
 
 @app.post("/auth/request_reset")
 def request_reset(
@@ -1088,8 +1139,6 @@ def request_reset(
 ):
     email = body.email.strip()
     preferred = normalize_lang(accept_language) or "tr"
-    if not is_enterprise_email_allowed(db, email):
-        raise HTTPException(status_code=403, detail=msg("signup_not_allowed", preferred))
 
     row = db.execute(
         text(
@@ -1256,7 +1305,7 @@ def login(
     )
     db.commit()
 
-    return {"token": token, "user": user_row_to_dict(row)}
+    return {"token": token, "user": {**user_row_to_dict(row), **enterprise_usage_snapshot(db, str(row["id"]))}}
 
 
 @app.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -1998,9 +2047,26 @@ def player_pool_matchup_comparison(
     user_id: str = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    del user_id
+    key = f"{player_usage_key([payload.player1Id, payload.player2Id])}:{uuid.uuid4().hex}"
+    with meter_usage(db, user_id, "player_comparison", key):
+        return _matchup_comparison(db, payload)
+
+
+@app.post("/player-pool/matchup/comparisons", response_model=list[MatchupComparisonOut])
+def player_pool_matchup_comparisons(
+    payload: list[MatchupComparisonIn] = Body(max_length=3),
+    user_id: str = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    player_ids = [player for pair in payload for player in (pair.player1Id, pair.player2Id)]
+    key = f"{player_usage_key(player_ids)}:{uuid.uuid4().hex}"
+    with meter_usage(db, user_id, "player_comparison", key):
+        return [_matchup_comparison(db, pair) for pair in payload]
+
+
+def _matchup_comparison(db: Session, payload: MatchupComparisonIn):
     try:
-        return get_matchup_comparison(
+        result = get_matchup_comparison(
             db,
             payload.player1Id,
             payload.player2Id,
@@ -2012,6 +2078,8 @@ def player_pool_matchup_comparison(
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return MatchupComparisonOut.model_validate(result)
 
 
 @app.get(
@@ -2320,45 +2388,46 @@ def team_analysis_report_data(
     configure_progress(persist=save_partial)
     emit_progress(TeamAnalysisReportOut(reportId=job['id'], reports=[]).model_dump())
     try:
-        from match_report_module.report import _team_player_metric_reports, load_team_analysis_fixture
-        with ThreadPoolExecutor(max_workers=min(5, len(fixture_ids))) as executor:
-            reports = list(executor.map(lambda fixture_id: load_team_analysis_fixture(fixture_id, lang), fixture_ids))
-        if any(payload.teamId not in {int(team.get('id') or 0) for team in report.get('teams', [])} for report in reports):
-            raise HTTPException(422, 'Every selected fixture must include this team')
-        emit_progress({"reports": reports}, "statistics")
-        narrative = {}
-        team_metrics, perspectives = build_team_report_metrics(reports, payload.teamId, lang, narrative=narrative)
-        prepared_players = _team_player_metric_reports(reports)
-        player_perspectives = build_team_report_player_perspectives(
-            reports, payload.teamId, lang, include_ai=False, prepared_player_reports=prepared_players,
-        )
-        emit_progress({"playerPerspectives": player_perspectives}, "playerPerspectives")
-        regional_perspective = build_team_report_regional_perspective(reports, payload.teamId, lang)
-        emit_progress({"regionalPerspective": regional_perspective}, "regionalPerspective")
-        from match_report_module.team_profile_comparison import enrich_team_profiles
-        attack_profile = build_team_report_attack_profile(
-            reports, payload.teamId, team_metrics, lang, include_analysis=False, prepared_player_reports=prepared_players,
-        )
-        defense_profile = build_team_report_defense_profile(
-            reports, payload.teamId, team_metrics, lang, include_analysis=False, prepared_player_reports=prepared_players,
-        )
-        del prepared_players
-        strengths, weaknesses = enrich_team_profiles(reports, payload.teamId, lang, attack_profile, defense_profile)
-        emit_progress({"attackProfile": attack_profile, "defenseProfile": defense_profile,
-                       "strengths": strengths, "weaknesses": weaknesses},
-                      ("attackProfile", "defenseProfile", "strengths", "weaknesses"))
-        score_flow_profile = build_team_report_score_flow_profile(reports, payload.teamId, lang, include_ai=False)
-        emit_progress({"scoreFlowProfile": score_flow_profile}, "scoreFlowProfile")
-        overview = build_team_report_overview(
-            reports, payload.teamId, perspectives, player_perspectives, {}, regional_perspective,
-            attack_profile, defense_profile, score_flow_profile, strengths, weaknesses, lang, narrative=narrative,
-        )
-        perspectives = narrative.get("perspectives", perspectives)
-        emit_progress({"perspectives": perspectives}, "perspectives")
-        emit_progress({"overview": overview}, "overview")
-        result = TeamAnalysisReportOut(reportId=job['id'], reports=reports, teamMetrics=team_metrics, perspectives=perspectives, playerPerspectives=player_perspectives, regionalPerspective=regional_perspective, attackProfile=attack_profile, defenseProfile=defense_profile, scoreFlowProfile=score_flow_profile, strengths=strengths, weaknesses=weaknesses, overview=overview)
-        finish_report(db, user_id, job, result.model_dump())
-        return result
+        with meter_usage(db, user_id, "team_report", job["id"]) as usage:
+            from match_report_module.report import _team_player_metric_reports, load_team_analysis_fixture
+            with ThreadPoolExecutor(max_workers=min(5, len(fixture_ids))) as executor:
+                reports = list(executor.map(lambda fixture_id: load_team_analysis_fixture(fixture_id, lang), fixture_ids))
+            if any(payload.teamId not in {int(team.get('id') or 0) for team in report.get('teams', [])} for report in reports):
+                raise HTTPException(422, 'Every selected fixture must include this team')
+            emit_progress({"reports": reports}, "statistics")
+            narrative = {}
+            team_metrics, perspectives = build_team_report_metrics(reports, payload.teamId, lang, narrative=narrative)
+            prepared_players = _team_player_metric_reports(reports)
+            player_perspectives = build_team_report_player_perspectives(
+                reports, payload.teamId, lang, include_ai=False, prepared_player_reports=prepared_players,
+            )
+            emit_progress({"playerPerspectives": player_perspectives}, "playerPerspectives")
+            regional_perspective = build_team_report_regional_perspective(reports, payload.teamId, lang)
+            emit_progress({"regionalPerspective": regional_perspective}, "regionalPerspective")
+            from match_report_module.team_profile_comparison import enrich_team_profiles
+            attack_profile = build_team_report_attack_profile(
+                reports, payload.teamId, team_metrics, lang, include_analysis=False, prepared_player_reports=prepared_players,
+            )
+            defense_profile = build_team_report_defense_profile(
+                reports, payload.teamId, team_metrics, lang, include_analysis=False, prepared_player_reports=prepared_players,
+            )
+            del prepared_players
+            strengths, weaknesses = enrich_team_profiles(reports, payload.teamId, lang, attack_profile, defense_profile)
+            emit_progress({"attackProfile": attack_profile, "defenseProfile": defense_profile,
+                           "strengths": strengths, "weaknesses": weaknesses},
+                          ("attackProfile", "defenseProfile", "strengths", "weaknesses"))
+            score_flow_profile = build_team_report_score_flow_profile(reports, payload.teamId, lang, include_ai=False)
+            emit_progress({"scoreFlowProfile": score_flow_profile}, "scoreFlowProfile")
+            overview = build_team_report_overview(
+                reports, payload.teamId, perspectives, player_perspectives, {}, regional_perspective,
+                attack_profile, defense_profile, score_flow_profile, strengths, weaknesses, lang, narrative=narrative,
+            )
+            perspectives = narrative.get("perspectives", perspectives)
+            emit_progress({"perspectives": perspectives}, "perspectives")
+            emit_progress({"overview": overview}, "overview")
+            result = TeamAnalysisReportOut(reportId=job['id'], reports=reports, teamMetrics=team_metrics, perspectives=perspectives, playerPerspectives=player_perspectives, regionalPerspective=regional_perspective, attackProfile=attack_profile, defenseProfile=defense_profile, scoreFlowProfile=score_flow_profile, strengths=strengths, weaknesses=weaknesses, overview=overview)
+            finish_report(db, user_id, job, result.model_dump(), usage=usage)
+            return result
     except Exception as exc:
         import traceback
         frames = [f"{os.path.basename(frame.filename)}:{frame.lineno}:{frame.name}"
@@ -2644,7 +2713,7 @@ def _build_pre_match_report(fixture: dict[str, Any], lang: str) -> dict[str, Any
 def preview_enterprise_pre_match_report(
     payload: EnterpriseFavoriteMatchIn,
     accept_language: str | None = Header(default=None),
-    _user_id: str = Depends(require_auth),
+    _user_id: str = Depends(require_agreement_for_unmetered_action),
 ):
     """Generate a development preview without persisting a favorite or report."""
     fixture = payload.fixture
@@ -3040,86 +3109,88 @@ def create_enterprise_match_report(
         # Owning the database lease proves no current worker owns this report.
         # A processing row left by an interrupted process can resume immediately.
 
-        db.execute(
-            text(
-                """
-                UPDATE enterprise_favorite_matches
-                SET report_status = 'processing', report_error = NULL, updated_at = NOW()
-                WHERE id = :favorite_id AND user_id = :user_id
-                """
-            ),
-            {"favorite_id": favorite_id, "user_id": user_id},
-        )
-        db.commit()
-        preserve_saved_report = bool(cached) and (
-            row["report_status"] == "ready"
-            or (report_type == "pre_match" and has_recent_squad_usage(cached))
-        )
-        def save_partial(content):
-            # Stream refresh progress without overwriting the last saved report.
-            if preserve_saved_report:
-                return
-            db.execute(text("""UPDATE enterprise_favorite_matches SET report_content=CAST(:content AS jsonb),updated_at=NOW()
-                WHERE id=:id AND user_id=:user_id AND report_status='processing'"""),
-                {'content': json.dumps(content), 'id': favorite_id, 'user_id': user_id})
-            db.commit()
-        configure_progress(lambda content: {
-            'favorite_match_id': favorite_id, 'status': 'processing', 'content_json': content,
-            'language': lang, 'version': MATCH_REPORT_VERSION,
-        }, save_partial)
-        try:
-            content = (
-                _build_pre_match_report(fixture, lang)
-                if report_type == "pre_match"
-                else generate_match_report(int(row["fixture_id"]), lang)
-            )
+        action_key = f"{row['fixture_id']}:{lang}"
+        with meter_usage(db, user_id, report_type + "_report", action_key) as usage:
             db.execute(
                 text(
                     """
                     UPDATE enterprise_favorite_matches
-                    SET report_status = 'ready',
-                        report_content = CAST(:content AS jsonb),
-                        report_error = NULL,
-                        report_ready_at = NOW(),
-                        updated_at = NOW()
+                    SET report_status = 'processing', report_error = NULL, updated_at = NOW()
                     WHERE id = :favorite_id AND user_id = :user_id
                     """
                 ),
-                {
-                    "favorite_id": favorite_id,
-                    "user_id": user_id,
-                    "content": json.dumps(content, ensure_ascii=False, default=str),
-                },
+                {"favorite_id": favorite_id, "user_id": user_id},
             )
             db.commit()
-            return EnterpriseMatchReportOut(
-                favorite_match_id=str(row["id"]),
-                status="ready",
-                content_json=content,
-                language=lang,
-                version=MATCH_REPORT_VERSION,
+            preserve_saved_report = bool(cached) and (
+                row["report_status"] == "ready"
+                or (report_type == "pre_match" and has_recent_squad_usage(cached))
             )
-        except Exception as exc:
-            db.rollback()
-            db.execute(
-                text(
-                    """
-                    UPDATE enterprise_favorite_matches
-                    SET report_status = :status, report_error = :error, updated_at = NOW()
-                    WHERE id = :favorite_id AND user_id = :user_id
-                    """
-                ),
-                {"favorite_id": favorite_id, "user_id": user_id, "error": str(exc),
-                 "status": "ready" if preserve_saved_report else "failed"},
-            )
-            db.commit()
-            print(
-                f"[enterprise_match_report] event=failed favorite_id={favorite_id} fixture_id={row['fixture_id']} error={exc}",
-                flush=True,
-            )
-            if isinstance(exc, HTTPException):
-                raise
-            raise HTTPException(status_code=502, detail="Match report generation failed") from exc
+            def save_partial(content):
+                # Stream refresh progress without overwriting the last saved report.
+                if preserve_saved_report:
+                    return
+                db.execute(text("""UPDATE enterprise_favorite_matches SET report_content=CAST(:content AS jsonb),updated_at=NOW()
+                    WHERE id=:id AND user_id=:user_id AND report_status='processing'"""),
+                    {'content': json.dumps(content), 'id': favorite_id, 'user_id': user_id})
+                db.commit()
+            configure_progress(lambda content: {
+                'favorite_match_id': favorite_id, 'status': 'processing', 'content_json': content,
+                'language': lang, 'version': MATCH_REPORT_VERSION,
+            }, save_partial)
+            try:
+                content = (
+                    _build_pre_match_report(fixture, lang)
+                    if report_type == "pre_match"
+                    else generate_match_report(int(row["fixture_id"]), lang)
+                )
+                db.execute(
+                    text(
+                        """
+                        UPDATE enterprise_favorite_matches
+                        SET report_status = 'ready',
+                            report_content = CAST(:content AS jsonb),
+                            report_error = NULL,
+                            report_ready_at = NOW(),
+                            updated_at = NOW()
+                        WHERE id = :favorite_id AND user_id = :user_id
+                        """
+                    ),
+                    {
+                        "favorite_id": favorite_id,
+                        "user_id": user_id,
+                        "content": json.dumps(content, ensure_ascii=False, default=str),
+                    },
+                )
+                commit_usage_work(db, usage)
+                return EnterpriseMatchReportOut(
+                    favorite_match_id=str(row["id"]),
+                    status="ready",
+                    content_json=content,
+                    language=lang,
+                    version=MATCH_REPORT_VERSION,
+                )
+            except Exception as exc:
+                db.rollback()
+                db.execute(
+                    text(
+                        """
+                        UPDATE enterprise_favorite_matches
+                        SET report_status = :status, report_error = :error, updated_at = NOW()
+                        WHERE id = :favorite_id AND user_id = :user_id
+                        """
+                    ),
+                    {"favorite_id": favorite_id, "user_id": user_id, "error": str(exc),
+                     "status": "ready" if preserve_saved_report else "failed"},
+                )
+                db.commit()
+                print(
+                    f"[enterprise_match_report] event=failed favorite_id={favorite_id} fixture_id={row['fixture_id']} error={exc}",
+                    flush=True,
+                )
+                if isinstance(exc, HTTPException):
+                    raise
+                raise HTTPException(status_code=502, detail="Match report generation failed") from exc
 
 
 @app.get("/tactic-boards/team-search")
@@ -3145,8 +3216,33 @@ def create_enterprise_tactic_board(
     payload: EnterpriseTacticBoardIn,
     user_id: str = Depends(require_auth),
     db: Session = Depends(get_db),
+    draft_id: uuid.UUID | None = FastAPIQuery(default=None),
 ):
-    return create_tactic_board(db, user_id, payload)
+    board_id = str(draft_id or uuid.uuid4())
+    if existing := get_tactic_board(db, user_id, board_id):
+        return existing
+    with meter_usage(db, user_id, "tactic_board", board_id) as usage:
+        existing = get_tactic_board(db, user_id, board_id)
+        if existing:
+            usage.consume = False
+            return existing
+        return create_tactic_board(db, user_id, payload, board_id=board_id, usage=usage)
+
+
+@app.post("/tactic-boards/export", status_code=204)
+def authorize_tactic_board_export(
+    draft_id: uuid.UUID,
+    saved: bool = False,
+    user_id: str = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    board_id = str(draft_id)
+    if saved:
+        if not get_tactic_board(db, user_id, board_id):
+            raise HTTPException(404, "Tactic board not found")
+        return Response(status_code=204)
+    with meter_usage(db, user_id, "tactic_board", board_id):
+        return Response(status_code=204)
 
 
 @app.patch("/tactic-boards/{board_id}", response_model=EnterpriseTacticBoardOut)
@@ -3758,94 +3854,52 @@ def _get_or_create_enterprise_player_pool_report_from_payload(
                 "version": row["version"],
             }
 
-    report_id = str(uuid.uuid4())
-    def save_partial(content):
-        db.execute(text("""INSERT INTO enterprise_player_pool_scouting_reports
-            (id,user_id,cache_key,status,language,version,player_name,player_payload,content,content_json,created_at,updated_at)
-            VALUES (:id,:user_id,:key,'processing',:lang,:version,:name,CAST(:player AS jsonb),:narrative,CAST(:content AS jsonb),NOW(),NOW())
-            ON CONFLICT (user_id,cache_key,language,version) DO UPDATE SET
-              content=EXCLUDED.content,content_json=EXCLUDED.content_json,updated_at=NOW()
-            WHERE enterprise_player_pool_scouting_reports.status='processing'"""),
-            {'id': report_id, 'user_id': user_id, 'key': cache_key, 'lang': lang, 'version': version,
-             'name': name, 'player': json.dumps(player_payload, default=str),
-             'narrative': content.get('report_text', ''), 'content': json.dumps(content, default=str)})
-        db.commit()
-    configure_progress(lambda content: {
-        'favorite_player_id': outward_favorite_id, 'status': 'processing',
-        'content': content.get('report_text', ''), 'content_json': content, 'language': lang, 'version': version,
-    }, save_partial)
-    try:
-        generated = generate_report_content(
-            db,
-            favorite_id=cache_key,
-            lang=lang,
-            version=version,
-            player_identity=player_payload,
-        )
-        db.execute(
-            text("""
-            INSERT INTO enterprise_player_pool_scouting_reports (
-                id, user_id, cache_key, status, language, version,
-                player_name, player_payload, content, content_json,
-                ready_at, created_at, updated_at
-            )
-            VALUES (
-                :id, :user_id, :cache_key, 'ready', :lang, :version,
-                :player_name, CAST(:player_payload AS jsonb), :content, CAST(:content_json AS jsonb),
-                NOW(), NOW(), NOW()
-            )
-            ON CONFLICT (user_id, cache_key, language, version)
-            DO UPDATE SET
-                status = 'ready',
-                player_name = EXCLUDED.player_name,
-                player_payload = EXCLUDED.player_payload,
-                content = EXCLUDED.content,
-                content_json = EXCLUDED.content_json,
-                error = NULL,
-                ready_at = NOW(),
-                updated_at = NOW()
-            """),
-            {
-                "id": report_id,
-                "user_id": user_id,
-                "cache_key": cache_key,
-                "lang": lang,
-                "version": version,
-                "player_name": name,
-                "player_payload": json.dumps(player_payload, ensure_ascii=False, default=str),
-                "content": generated["content"],
-                "content_json": json.dumps(generated["content_json"], ensure_ascii=False, default=str),
-            },
-        )
-        db.commit()
-        return {
-            "favorite_player_id": outward_favorite_id,
-            "status": "ready",
-            "content": generated["content"],
-            "content_json": generated["content_json"],
-            "language": lang,
-            "version": version,
-        }
-    except Exception as exc:
-        db.rollback()
-        print(f"[enterprise_player_pool_report] event=failed user_id={user_id} player={name!r} error={exc}", flush=True)
+    with meter_usage(db, user_id, "scout_report", f"{cache_key}:{lang}") as usage:
+        report_id = str(uuid.uuid4())
+        def save_partial(content):
+            db.execute(text("""INSERT INTO enterprise_player_pool_scouting_reports
+                (id,user_id,cache_key,status,language,version,player_name,player_payload,content,content_json,created_at,updated_at)
+                VALUES (:id,:user_id,:key,'processing',:lang,:version,:name,CAST(:player AS jsonb),:narrative,CAST(:content AS jsonb),NOW(),NOW())
+                ON CONFLICT (user_id,cache_key,language,version) DO UPDATE SET
+                  content=EXCLUDED.content,content_json=EXCLUDED.content_json,updated_at=NOW()
+                WHERE enterprise_player_pool_scouting_reports.status='processing'"""),
+                {'id': report_id, 'user_id': user_id, 'key': cache_key, 'lang': lang, 'version': version,
+                 'name': name, 'player': json.dumps(player_payload, default=str),
+                 'narrative': content.get('report_text', ''), 'content': json.dumps(content, default=str)})
+            db.commit()
+        configure_progress(lambda content: {
+            'favorite_player_id': outward_favorite_id, 'status': 'processing',
+            'content': content.get('report_text', ''), 'content_json': content, 'language': lang, 'version': version,
+        }, save_partial)
         try:
+            generated = generate_report_content(
+                db,
+                favorite_id=cache_key,
+                lang=lang,
+                version=version,
+                player_identity=player_payload,
+            )
             db.execute(
                 text("""
                 INSERT INTO enterprise_player_pool_scouting_reports (
                     id, user_id, cache_key, status, language, version,
-                    player_name, player_payload, error, created_at, updated_at
+                    player_name, player_payload, content, content_json,
+                    ready_at, created_at, updated_at
                 )
                 VALUES (
-                    :id, :user_id, :cache_key, 'failed', :lang, :version,
-                    :player_name, CAST(:player_payload AS jsonb), :error, NOW(), NOW()
+                    :id, :user_id, :cache_key, 'ready', :lang, :version,
+                    :player_name, CAST(:player_payload AS jsonb), :content, CAST(:content_json AS jsonb),
+                    NOW(), NOW(), NOW()
                 )
                 ON CONFLICT (user_id, cache_key, language, version)
                 DO UPDATE SET
-                    status = 'failed',
+                    status = 'ready',
                     player_name = EXCLUDED.player_name,
                     player_payload = EXCLUDED.player_payload,
-                    error = EXCLUDED.error,
+                    content = EXCLUDED.content,
+                    content_json = EXCLUDED.content_json,
+                    error = NULL,
+                    ready_at = NOW(),
                     updated_at = NOW()
                 """),
                 {
@@ -3856,13 +3910,56 @@ def _get_or_create_enterprise_player_pool_report_from_payload(
                     "version": version,
                     "player_name": name,
                     "player_payload": json.dumps(player_payload, ensure_ascii=False, default=str),
-                    "error": str(exc),
+                    "content": generated["content"],
+                    "content_json": json.dumps(generated["content_json"], ensure_ascii=False, default=str),
                 },
             )
-            db.commit()
-        except Exception:
+            commit_usage_work(db, usage)
+            return {
+                "favorite_player_id": outward_favorite_id,
+                "status": "ready",
+                "content": generated["content"],
+                "content_json": generated["content_json"],
+                "language": lang,
+                "version": version,
+            }
+        except Exception as exc:
             db.rollback()
-        raise HTTPException(status_code=500, detail="Report generation failed") from exc
+            print(f"[enterprise_player_pool_report] event=failed user_id={user_id} player={name!r} error={exc}", flush=True)
+            try:
+                db.execute(
+                    text("""
+                    INSERT INTO enterprise_player_pool_scouting_reports (
+                        id, user_id, cache_key, status, language, version,
+                        player_name, player_payload, error, created_at, updated_at
+                    )
+                    VALUES (
+                        :id, :user_id, :cache_key, 'failed', :lang, :version,
+                        :player_name, CAST(:player_payload AS jsonb), :error, NOW(), NOW()
+                    )
+                    ON CONFLICT (user_id, cache_key, language, version)
+                    DO UPDATE SET
+                        status = 'failed',
+                        player_name = EXCLUDED.player_name,
+                        player_payload = EXCLUDED.player_payload,
+                        error = EXCLUDED.error,
+                        updated_at = NOW()
+                    """),
+                    {
+                        "id": report_id,
+                        "user_id": user_id,
+                        "cache_key": cache_key,
+                        "lang": lang,
+                        "version": version,
+                        "player_name": name,
+                        "player_payload": json.dumps(player_payload, ensure_ascii=False, default=str),
+                        "error": str(exc),
+                    },
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+            raise HTTPException(status_code=500, detail="Report generation failed") from exc
 
 
 @app.post("/player-pool/report", response_model=EnterpriseScoutingReportOut)
@@ -4016,11 +4113,14 @@ def stop_league_insights_worker():
 
 @app.post("/league-insights")
 def league_insights(payload: LeagueInsightsIn, user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
-    del user_id
+    from standings_module.analysis_access import account_analysis
     try:
+        if enterprise_account_access(db, user_id) == "individual":
+            return account_analysis(db, user_id, payload)
         return request_summary(db, payload.leagueId, payload.seasonId, payload.periodStart, payload.scope)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
 
 
 @app.get("/league-saved-views")
@@ -4051,6 +4151,9 @@ def league_player_rankings(payload: LeaguePlayerRankingsIn, user_id: str = Depen
     if payload.limit > 100 and not (payload.exportRows and payload.preset):
         raise HTTPException(status_code=422, detail="Ranking page limit is 100")
     try:
+        if enterprise_account_access(db, user_id) == "individual":
+            from standings_module.analysis_access import account_rankings
+            return account_rankings(db, user_id, payload)
         return request_rankings(db, payload.leagueId, payload.seasonId, payload.scope,
                                 payload.metric, payload.mode, payload.direction, payload.offset, payload.limit, payload.periodStart,
                                 preset=payload.preset, team_id=payload.teamId, columns=payload.columns,

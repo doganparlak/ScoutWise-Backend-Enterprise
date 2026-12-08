@@ -1,0 +1,87 @@
+"""Enterprise web order history and staff refund reconciliation."""
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from api_module.database import get_db
+from api_module.enterprise_usage import is_enterprise_admin
+from api_module.iyzico_refunds import order_usage, reconcile_refund, refund_order
+from api_module.iyzico_sandbox import individual_email, sandbox_grants_enabled
+from api_module.utilities import require_auth
+
+router = APIRouter(prefix="/payments/iyzico")
+PAGE_SIZE = 25
+
+
+def require_payment_admin(user_id: str = Depends(require_auth), db: Session = Depends(get_db)) -> None:
+    if not is_enterprise_admin(db, user_id):
+        raise HTTPException(403, "Enterprise payment administrator required.")
+
+
+def sandbox_orders_available(db: Session) -> bool:
+    return bool(db.execute(text("SELECT to_regclass('public.enterprise_iyzico_sandbox_orders') IS NOT NULL")).scalar_one())
+
+
+def list_orders(db: Session, page: int, *, user_id: str | None = None) -> dict:
+    if not sandbox_orders_available(db):
+        return {"orders": [], "hasMore": False}
+    where = "WHERE checkout.user_id = :uid" if user_id else ""
+    orders = db.execute(text(f"""
+        SELECT checkout.*, account.email FROM public.enterprise_iyzico_sandbox_orders AS checkout
+        JOIN public.enterprise_users AS account ON account.id = checkout.user_id
+        {where}
+        ORDER BY checkout.created_at DESC, checkout.id DESC
+        LIMIT :limit OFFSET :offset
+    """), {"uid": user_id, "limit": PAGE_SIZE + 1, "offset": (page - 1) * PAGE_SIZE}).mappings().all()
+    results = []
+    for order in orders[:PAGE_SIZE]:
+        results.append({
+            "id": order["id"], "status": order["state"], "quantity": order["quantity"],
+            "currency": order["currency"], "amountMinor": order["amount_minor"], "createdAt": order["created_at"],
+            "refundedAt": order.get("refunded_at"), "refundedAmountMinor": order.get("refunded_amount_minor"),
+            "revokedUses": order.get("revoked_uses"),
+            **({"email": order["email"]} if user_id is None else {}),
+        })
+    return {"orders": results, "hasMore": len(orders) > PAGE_SIZE}
+
+
+@router.get("/orders")
+def customer_orders(page: int = Query(1, ge=1), user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
+    individual_email(db, user_id)
+    return list_orders(db, page, user_id=user_id)
+
+
+@router.get("/admin/orders", dependencies=[Depends(require_payment_admin)])
+def admin_orders(page: int = Query(1, ge=1), db: Session = Depends(get_db)):
+    return list_orders(db, page)
+
+
+@router.get("/admin/orders/{order_id}", dependencies=[Depends(require_payment_admin)])
+def admin_order(order_id: UUID, db: Session = Depends(get_db)):
+    if not sandbox_orders_available(db):
+        raise HTTPException(404, "Checkout order not found.")
+    order = refund_order(db, order_id)
+    return {**order_usage(order), "can_reconcile": sandbox_grants_enabled(db)}
+
+
+class RefundReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revokedUses: int | None = Field(default=None, ge=0, strict=True)
+    refundedAmountMinor: int | None = Field(default=None, gt=0, strict=True)
+
+    @model_validator(mode="after")
+    def require_partial_refund_amount(self):
+        if (self.revokedUses is None) != (self.refundedAmountMinor is None):
+            raise ValueError("Partial refund amount and number of uses must be supplied together.")
+        return self
+
+
+@router.post("/admin/orders/{order_id}/refund", dependencies=[Depends(require_payment_admin)])
+def admin_reconcile_refund(order_id: UUID, review: RefundReview, db: Session = Depends(get_db)):
+    return reconcile_refund(db, order_id, partial_revoked_uses=review.revokedUses,
+                            expected_refunded_amount_minor=review.refundedAmountMinor)

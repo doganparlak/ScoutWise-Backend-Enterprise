@@ -590,6 +590,7 @@ class EnterpriseProChatIn(BaseModel):
 
 
 class LeagueInsightsIn(BaseModel):
+    refreshRevision: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     leagueId: int = Field(ge=1)
     seasonId: int = Field(ge=1)
     periodStart: CalendarDate | None = None

@@ -103,6 +103,12 @@ def request_summary(db, league_id, season_id, period_start=None, scope=None):
     periods = db.execute(text('''SELECT period_start, period_end, fixture_count, computed_at, status
         FROM league_biweekly_summaries WHERE league_id=:league AND season_id=:season
         ORDER BY period_start DESC'''), params).mappings().all()
+    return format_summary(db, row, periods, period_start, scope)
+
+
+def format_summary(db, row, periods, period_start=None, scope=None, *, archived_derived=None):
+    league_id, season_id = row['league_id'], row['season_id']
+    params = {'league': league_id, 'season': season_id}
     # The active calendar window remains cached internally, but is not selectable.
     season_result = dict(row)
     biweekly_result = None
@@ -128,7 +134,7 @@ def request_summary(db, league_id, season_id, period_start=None, scope=None):
         season_result.pop('player_rating_totals', None)
     periods, chosen = select_completed_periods(periods, period_start)
     if chosen is not None:
-        if league_id in EUROPEAN_LEAGUES:
+        if league_id in EUROPEAN_LEAGUES or archived_derived is not None:
             biweekly_result = next((dict(p) for p in periods if str(p['period_start']) == chosen.isoformat()), None)
         else:
             biweek = db.execute(text("""SELECT period_start, period_end, status, computed_at,
@@ -138,7 +144,13 @@ def request_summary(db, league_id, season_id, period_start=None, scope=None):
             biweekly_result = dict(biweek) if biweek else None
     if biweekly_result:
         biweekly_result['coverage'] = {k: v for k, v in (biweekly_result.get('coverage') or {}).items() if k != 'stageSummaries'}
-    derived_pending = enrich_team_derived(db, league_id, season_id, scope, season_result, row['computed_at'], row['status'])
+    if archived_derived is None:
+        derived_pending = enrich_team_derived(db, league_id, season_id, scope, season_result, row['computed_at'], row['status'])
+    else:
+        from .team_derived import overlay_team_derived
+        if scope in archived_derived:
+            overlay_team_derived(season_result, archived_derived[scope])
+        derived_pending = False
     # Images can be refreshed independently of the statistics cache.
     hydrate_winner_images(db, season_result)
     if biweekly_result:

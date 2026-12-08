@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 
+from api_module.enterprise_usage import commit_usage_work
 from api_module.database import get_db
 from api_module.models import TeamPoolSearchRow
 from api_module.utilities import require_auth
@@ -212,7 +213,7 @@ def begin_report(db, user_id, payload, lang, version):
                         if lang == 'tr' else 'This match selection is already being analyzed. Please try again shortly.')
 
 
-def finish_report(db, user_id, job, content=None):
+def finish_report(db, user_id, job, content=None, *, usage=None):
     row = execute(db, '''UPDATE enterprise_team_reports SET report_status=:status,
         report_content=COALESCE(CAST(:content AS jsonb),report_content),report_error=:error,
         report_ready_at=CASE WHEN :status='ready' THEN NOW() ELSE NULL END,
@@ -222,6 +223,6 @@ def finish_report(db, user_id, job, content=None):
                          'status': 'ready' if content is not None else 'failed',
                          'content': json.dumps(content) if content is not None else None,
                          'error': None if content is not None else 'Team report generation failed.'}).first()
-    db.commit()
     if content is not None and row is None:
         raise HTTPException(409, 'This report was removed or its generation was superseded.')
+    commit_usage_work(db, usage)

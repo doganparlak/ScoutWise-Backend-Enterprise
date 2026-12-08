@@ -183,7 +183,7 @@ def ensure_schema(db):
         _READY = True
 
 
-def _overlay(summary, payload):
+def overlay_team_derived(summary, payload):
     for tid, metrics in payload['teams'].items():
         if tid in summary['team_metrics']:
             summary['team_metrics'][tid]['metrics'].update(metrics)
@@ -208,7 +208,7 @@ def enrich_team_derived(db, league, season, scope, summary, published, status):
     if not fresh:
         if status != 'ready':
             if saved:
-                _overlay(summary, saved['payload'])
+                overlay_team_derived(summary, saved['payload'])
             return status in {'pending', 'processing'}
         acquired = db.execute(text('SELECT pg_try_advisory_xact_lock(hashtextextended(:key,0))'),
                               {'key': f'enterprise-team-derived:{league}:{season}:{scope}'}).scalar()
@@ -246,5 +246,5 @@ def enrich_team_derived(db, league, season, scope, summary, published, status):
         db.commit()
     else:
         payload = saved['payload']
-    _overlay(summary, payload)
+    overlay_team_derived(summary, payload)
     return False

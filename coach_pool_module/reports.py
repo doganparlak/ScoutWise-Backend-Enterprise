@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import text
 
 from api_module.database import get_db
+from api_module.enterprise_usage import commit_usage_work, enterprise_account_access, meter_usage
 from api_module.utilities import require_auth
 from . import analysis, comparison, tactics, profiles, momentum, regional, score_flow
 from .coach_pool import CoachPoolSearchIn, search_coaches
@@ -109,10 +110,28 @@ def create_report(body: ReportIn, user_id: str = Depends(require_auth), db=Depen
     row = db.execute(text('''SELECT * FROM enterprise_coach_reports WHERE user_id=:uid AND coach_id=:cid
         AND selection_key=:key AND language=:lang AND version=:version'''),
         {'uid': user_id, 'cid': body.coachId, 'key': selection, 'lang': body.language, 'version': VERSION}).mappings().one()
+    if row['report_status'] != 'ready' and enterprise_account_access(db, user_id) == "individual":
+        with meter_usage(db, user_id, "coach_report", str(row['id'])) as usage:
+            current = load_report(db, user_id, row['id'])
+            history_token = analysis.report_history.set(current['history_payload'])
+            try:
+                missing = [
+                    (key, build)
+                    for section, build in (('tactics', tactics.build_tactics), ('profiles', profiles.build_profiles))
+                    if (key := section_key(section, {'periodIds': ids})) not in current['report_content']
+                ]
+                for index, (key, build) in enumerate(missing):
+                    value = build(db, current['coach_id'], current['history_payload'], ids)
+                    save_section(db, current, key, value, usage=usage if index == len(missing) - 1 else None)
+            finally:
+                analysis.report_history.reset(history_token)
+            row = load_report(db, user_id, row['id'])
+            if row['report_status'] != 'ready':
+                raise HTTPException(502, 'Coach report generation failed')
     return report_out(row)
 
 
-def save_section(db, row, key, value):
+def save_section(db, row, key, value, *, usage=None):
     required = [section_key(name, {'periodIds': row['period_ids']}) for name in ('tactics', 'profiles')]
     db.execute(text('''UPDATE enterprise_coach_reports SET
         report_content = report_content || CAST(:value AS jsonb), updated_at=now(),
@@ -124,7 +143,7 @@ def save_section(db, row, key, value):
         WHERE id=:id AND user_id=:uid'''),
         {'value': json.dumps({key: value}), 'id': row['id'], 'uid': row['user_id'],
          'tactics': required[0], 'profiles': required[1]})
-    db.commit()
+    commit_usage_work(db, usage)
 
 
 @router.post('/coach-reports/{report_id}/sections')
@@ -149,6 +168,8 @@ def report_section(report_id: UUID, body: SectionIn, user_id: str = Depends(requ
     payload = parsed.model_dump(exclude={'stream'}) if parsed else {}
     key = section_key(body.section, payload)
     row = load_report(db, user_id, report_id)
+    if row['report_status'] != 'ready' and enterprise_account_access(db, user_id) == "individual":
+        raise HTTPException(409, "Complete the coach report before requesting its sections")
     cached = row['report_content'].get(key)
     if cached is not None:
         return cached
