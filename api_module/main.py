@@ -11,6 +11,7 @@ from typing import Any, Dict
 
 import requests
 from dotenv import load_dotenv
+from player_pool_module.portraits import player_portraits
 from fastapi import Body, BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query as FastAPIQuery, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -31,6 +32,7 @@ from api_module.enterprise_usage import (
 )
 from api_module.iyzico_sandbox import router as iyzico_sandbox_router
 from api_module.iyzico_orders import router as iyzico_orders_router
+from coach_pool_module.portraits import team_payload, with_coach_portraits
 from coach_pool_module.coach_pool import CoachPoolSearchIn, CoachPoolRow, coach_filter_options, search_coaches
 from coach_pool_module.reports import router as coach_reports_router
 from coach_pool_module.portfolio import router as coach_portfolio_router
@@ -515,8 +517,8 @@ def _dashboard_report_player_image(
         or player_card.get("image_url")
         or ""
     ).strip()
-    if existing:
-        return existing
+    if "placeholder" in existing.lower():
+        existing = ""
 
     sportmonks_player_id = _metadata_int(
         {
@@ -524,6 +526,8 @@ def _dashboard_report_player_image(
                 player_payload.get("sportmonksPlayerId")
                 or player_payload.get("sportmonks_player_id")
                 or player_payload.get("player_id")
+                or player_card.get("sportmonksPlayerId")
+                or player_card.get("player_id")
             )
         },
         "player_id",
@@ -535,7 +539,7 @@ def _dashboard_report_player_image(
         text(
             """
             SELECT image.image_url
-            FROM enterprise_player_images image
+            FROM enterprise_player_portraits image
             WHERE image.image_status = 'available'
               AND (
                 (
@@ -567,7 +571,7 @@ def _dashboard_report_player_image(
         ),
         {"sportmonks_player_id": sportmonks_player_id, "player_name": player_name},
     ).mappings().first()
-    return str(row["image_url"]).strip() if row and row.get("image_url") else None
+    return str(row["image_url"]).strip() if row and row.get("image_url") else (existing or None)
 
 
 @app.get("/dashboard/notes", response_model=list[EnterpriseDashboardNoteOut])
@@ -860,23 +864,27 @@ def pro_discovery(payload: DiscoveryIn, user_id: str = Depends(require_auth), ac
 
 
 @app.post("/pro/strategy-fit")
+@player_portraits
 def pro_strategy_fit(payload: StrategyFitIn, user_id: str = Depends(require_auth), accept_language: str | None = Header(default=None), db: Session = Depends(get_db)):
     with meter_usage(db, user_id, "strategy_fit"):
         return strategy_fit(db, user_id, payload, accept_language)
 
 
 @app.post("/pro/league-fit/data")
+@player_portraits
 def pro_league_fit_data(payload: LeagueFitIn, user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
     return league_fit_data(db, payload)
 
 
 @app.post("/pro/league-fit")
+@player_portraits
 def pro_league_fit(payload: LeagueFitInsightsIn, user_id: str = Depends(require_auth), accept_language: str | None = Header(default=None), db: Session = Depends(get_db)):
     with meter_usage(db, user_id, "league_fit"):
         return league_fit_insights(db, payload, accept_language)
 
 
 @app.post("/pro/team-fit")
+@player_portraits
 def pro_team_fit(
     payload: TeamFitIn,
     user_id: str = Depends(require_auth),
@@ -1486,12 +1494,12 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
   WITH by_saved_provider AS MATERIALIZED (
     SELECT image.image_url
-    FROM enterprise_player_images image
+    FROM enterprise_player_portraits image
     WHERE image.image_status = 'available'
       AND image.player_id = (CASE WHEN COALESCE(efp.player_id, '') ~ '^[0-9]+([.]0+)?$' THEN (efp.player_id)::numeric::bigint ELSE NULL END)
   ), by_current_provider AS MATERIALIZED (
     SELECT image.image_url
-    FROM enterprise_player_images image
+    FROM enterprise_player_portraits image
     WHERE NOT EXISTS (SELECT 1 FROM by_saved_provider)
       AND image.image_status = 'available'
       AND image.player_id = (CASE WHEN COALESCE(pd.metadata->>'player_id', '') ~ '^[0-9]+([.]0+)?$' THEN (pd.metadata->>'player_id')::numeric::bigint ELSE NULL END)
@@ -1501,7 +1509,7 @@ LEFT JOIN LATERAL (
   SELECT * FROM by_current_provider
   UNION ALL
   (SELECT image.image_url
-   FROM enterprise_player_images image
+   FROM enterprise_player_portraits image
    WHERE NOT EXISTS (SELECT 1 FROM by_saved_provider)
      AND NOT EXISTS (SELECT 1 FROM by_current_provider)
      AND image.image_status = 'available'
@@ -2325,7 +2333,8 @@ def team_pool_search(
 ):
     del user_id
     try:
-        return search_team_pool(db, payload.team, payload.country, payload.league, payload.limit, team_id=payload.teamId)
+        teams = search_team_pool(db, payload.team, payload.country, payload.league, payload.limit, team_id=payload.teamId)
+        return [team_payload(db, team) for team in teams]
     except SportMonksError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -2367,6 +2376,7 @@ def team_played_matches(
 
 
 @app.post("/team-analysis/report-data", response_model=TeamAnalysisReportOut)
+@player_portraits
 def team_analysis_report_data(
     payload: TeamAnalysisReportIn,
     user_id: str = Depends(require_auth),
@@ -2575,6 +2585,7 @@ def _build_pre_match_report(fixture: dict[str, Any], lang: str) -> dict[str, Any
             "id": int(side.get("id") or 0),
             "name": str(side.get("name") or "—"),
             "image_url": side.get("imageUrl"),
+            "coach_id": side.get("coachId"),
             "coach_name": side.get("coachName") or "",
             "coach_image_url": side.get("coachImageUrl"),
             "player_count": int(side.get("playerCount") or 0),
@@ -2711,10 +2722,12 @@ def _build_pre_match_report(fixture: dict[str, Any], lang: str) -> dict[str, Any
 
 
 @app.post("/pre-match-report-preview", response_model=EnterpriseMatchReportOut)
+@player_portraits
 def preview_enterprise_pre_match_report(
     payload: EnterpriseFavoriteMatchIn,
     accept_language: str | None = Header(default=None),
     _user_id: str = Depends(require_agreement_for_unmetered_action),
+    db: Session = Depends(get_db),
 ):
     """Generate a development preview without persisting a favorite or report."""
     fixture = payload.fixture
@@ -2874,6 +2887,7 @@ def delete_enterprise_favorite_match(
 
 
 @app.post("/favorite-matches/{favorite_id}/player-comparison")
+@player_portraits
 def enterprise_pre_match_player_comparison(favorite_id: uuid.UUID, user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
     from match_analysis_module.pre_match_player_comparison import prepare_saved_comparison
     row = db.execute(text("""SELECT report_content,fixture_payload FROM enterprise_favorite_matches
@@ -2982,6 +2996,7 @@ def upgrade_saved_pre_match_findings(db, report_id, user_id, content, snapshot_t
 
 
 @app.get("/favorite-matches/{favorite_id}/report", response_model=EnterpriseMatchReportOut)
+@player_portraits
 def open_enterprise_match_report(
     favorite_id: uuid.UUID,
     user_id: str = Depends(require_auth),
@@ -3003,7 +3018,7 @@ def open_enterprise_match_report(
         record_ready_report_open(db, user_id, row['report_type'], row['id'])
         return EnterpriseMatchReportOut(
             favorite_match_id=str(row['id']), status="ready", requires_regeneration=True,
-            content_json=sanitize_player_highlights(sanitize_percentages(normalize_crossing_metrics(content))),
+            content_json=with_coach_portraits(db, sanitize_player_highlights(sanitize_percentages(normalize_crossing_metrics(content)))),
             language=content.get('language') or 'en', version=int(content.get('version') or 1),
         )
     if row['report_type'] == 'pre_match':
@@ -3021,12 +3036,13 @@ def open_enterprise_match_report(
     record_ready_report_open(db,user_id,row["report_type"] or "post_match",row["id"])
     return EnterpriseMatchReportOut(
         favorite_match_id=str(row['id']), status="ready",
-        content_json=sanitize_player_highlights(sanitize_percentages(normalize_crossing_metrics(content))),
+        content_json=with_coach_portraits(db, sanitize_player_highlights(sanitize_percentages(normalize_crossing_metrics(content)))),
         language=content.get('language') or 'en', version=int(content.get('version') or 1),
     )
 
 
 @app.post("/favorite-matches/{favorite_id}/report", response_model=EnterpriseMatchReportOut)
+@player_portraits
 def create_enterprise_match_report(
     favorite_id: str,
     user_id: str = Depends(require_auth),
@@ -3090,7 +3106,7 @@ def create_enterprise_match_report(
             return EnterpriseMatchReportOut(
                 favorite_match_id=str(row["id"]),
                 status="ready",
-                content_json=sanitize_player_highlights(sanitize_percentages(normalize_crossing_metrics(cached))),
+                content_json=with_coach_portraits(db, sanitize_player_highlights(sanitize_percentages(normalize_crossing_metrics(cached)))),
                 language=lang,
                 version=MATCH_REPORT_VERSION,
             )
@@ -3167,7 +3183,7 @@ def create_enterprise_match_report(
                 return EnterpriseMatchReportOut(
                     favorite_match_id=str(row["id"]),
                     status="ready",
-                    content_json=content,
+                    content_json=with_coach_portraits(db, content),
                     language=lang,
                     version=MATCH_REPORT_VERSION,
                 )
@@ -3780,6 +3796,7 @@ def _ensure_enterprise_player_pool_report_scores(
     return next_payload
 
 
+@player_portraits
 def _get_or_create_enterprise_player_pool_report_from_payload(
     db: Session,
     *,

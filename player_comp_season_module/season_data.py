@@ -226,7 +226,7 @@ def _fetch_player_rows(db: Session, player_id: int) -> List[Dict[str, Any]]:
                 pcsd.updated_at,
                 epi.image_url
             FROM player_comp_season_data pcsd
-            LEFT JOIN enterprise_player_images epi
+            LEFT JOIN enterprise_player_portraits epi
               ON epi.player_id = pcsd.player_id
              AND epi.image_status = 'available'
             WHERE pcsd.player_id = :player_id

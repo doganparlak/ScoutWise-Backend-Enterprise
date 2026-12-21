@@ -1,4 +1,4 @@
--- Coach identity/image directory. Refreshed explicitly by coach_pool_module.sync.
+-- Coach identity/image directory. Refreshed by the weekly Data Module job.
 CREATE TABLE IF NOT EXISTS public.enterprise_coach_images (
     coach_id bigint PRIMARY KEY CHECK (coach_id > 0),
     coach_name text NOT NULL,

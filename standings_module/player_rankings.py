@@ -333,7 +333,7 @@ def finalize_page(db, page, scope, summary_status, chosen, export_rows):
         ids = {p['playerId'] for p in players}
         team_ids = {p['teamId'] for p in players}
         images = {(kind, entity_id): url for kind, entity_id, url in db.execute(text("""
-            SELECT 'player', player_id, image_url FROM enterprise_player_images
+            SELECT 'player', player_id, image_url FROM enterprise_player_portraits
             WHERE player_id=ANY(CAST(:ids AS bigint[])) AND image_status='available' AND image_url IS NOT NULL
             UNION ALL
             SELECT 'team', team_id, image_url FROM enterprise_team_images

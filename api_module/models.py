@@ -203,6 +203,7 @@ class TeamPoolSearchRow(BaseModel):
     logoUrl: Optional[str] = None
     city: str
     coachName: str
+    coachId: Optional[int] = None
     coachImageUrl: Optional[str] = None
     playerCount: int
     stadiumName: str

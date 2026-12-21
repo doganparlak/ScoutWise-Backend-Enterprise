@@ -4,6 +4,7 @@ from typing import Literal
 import unicodedata
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from coach_pool_module.portraits import portrait
 from sqlalchemy import text
 
 from api_module.database import get_db
@@ -47,12 +48,12 @@ WITH player_reports AS (
             NULLIF(btrim(player_payload->>'imageUrl'),''),NULLIF(btrim(player_payload->>'image_url'),''),
             NULLIF(btrim(content_json->'player_card'->>'imageUrl'),''),NULLIF(btrim(content_json->'player_card'->>'image_url'),'')) AS image,
         NULL::text AS secondary_image, language, COALESCE(ready_at,r.updated_at,r.created_at) AS saved_at,
-        NULL::integer AS match_count
+        NULL::integer AS match_count, NULL::bigint AS coach_id
     FROM player_reports r
-    LEFT JOIN enterprise_player_images portrait
+    LEFT JOIN enterprise_player_portraits portrait
         ON portrait.player_id=r.portrait_player_id AND portrait.image_status='available'
     LEFT JOIN LATERAL (
-        SELECT min(image_url) AS image_url FROM enterprise_player_images image
+        SELECT min(image_url) AS image_url FROM enterprise_player_portraits image
         WHERE r.portrait_player_id IS NULL AND image.image_status='available'
             AND __IMAGE_NAME__ = __REPORT_NAME__
         HAVING count(DISTINCT image.player_id)=1
@@ -60,19 +61,19 @@ WITH player_reports AS (
     UNION ALL
     SELECT id::text, 'team', COALESCE(team_payload->>'name',''), COALESCE(team_payload->>'country',''),
         COALESCE(team_payload->>'league',''), team_payload->>'logoUrl',NULL,language,
-        COALESCE(report_ready_at,updated_at,created_at),cardinality(fixture_ids)
+        COALESCE(report_ready_at,updated_at,created_at),cardinality(fixture_ids),NULL
     FROM enterprise_team_reports WHERE user_id=:uid AND report_status='ready' AND report_content IS NOT NULL
     UNION ALL
     SELECT id::text,'coach',COALESCE(coach_payload->>'name',''),COALESCE(coach_payload->>'team',''),
         COALESCE(coach_payload->>'league',''),COALESCE(coach_payload->>'imageUrl',coach_payload->>'image_url'),NULL,language,
-        COALESCE(report_ready_at,created_at),NULL
+        COALESCE(report_ready_at,created_at),NULL,coach_id
     FROM enterprise_coach_reports WHERE user_id=:uid AND report_status='ready'
     UNION ALL
     SELECT id::text,COALESCE(report_type,'post_match'),
         COALESCE(fixture_payload->'homeTeam'->>'name','') || ' – ' || COALESCE(fixture_payload->'awayTeam'->>'name',''),
         COALESCE(fixture_payload->'season'->>'name',''), COALESCE(fixture_payload->'league'->>'name',''),
         fixture_payload->'homeTeam'->>'imageUrl',fixture_payload->'awayTeam'->>'imageUrl',
-        COALESCE(report_content->>'language','en'),COALESCE(report_ready_at,updated_at,created_at),1
+        COALESCE(report_content->>'language','en'),COALESCE(report_ready_at,updated_at,created_at),1,NULL
     FROM enterprise_favorite_matches WHERE user_id=:uid AND report_status='ready' AND report_content IS NOT NULL
 ), filtered AS (
     SELECT * FROM reports WHERE (:language='' OR language=:language)
@@ -86,9 +87,14 @@ LIBRARY = (LIBRARY.replace('__IMAGE_NAME__',folded_report_text('image.player_nam
            .replace('__SEARCH_TEXT__',folded_report_text("title || ' ' || subtitle || ' ' || competition")))
 
 
-def report_summary(row):
+def report_summary(row, db):
+    image = row['image']
+    if row['kind'] == 'player' and 'placeholder' in str(image).lower():
+        image = None
+    if row['kind'] == 'coach':
+        image = portrait(db, row['coach_id'], row['title'], image)
     return {'id':row['id'],'kind':row['kind'],'title':row['title'],'subtitle':row['subtitle'],
-            'competition':row['competition'],'imageUrl':row['image'],'secondaryImageUrl':row['secondary_image'],
+            'competition':row['competition'],'imageUrl':image,'secondaryImageUrl':row['secondary_image'],
             'language':row['language'],'savedAt':row['saved_at'],'matchCount':row['match_count']}
 
 
@@ -117,5 +123,5 @@ def report_center(
     rows = db.execute(text(LIBRARY+f"""SELECT * FROM filtered WHERE (:kind='all' OR kind=:kind)
         ORDER BY saved_at {direction},kind,id LIMIT :limit OFFSET :offset"""),params).mappings().all()
     total = sum(counts.values()) if kind=='all' else counts[kind]
-    return {'items':[report_summary(row) for row in rows],
+    return {'items':[report_summary(row, db) for row in rows],
             'counts':counts,'total':total,'hasMore':offset+len(rows)<total}

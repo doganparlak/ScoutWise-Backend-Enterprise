@@ -15,7 +15,7 @@ from matchup_module.comparison import _fetch_player_metadata
 from scoutwise_pro_module.competition_profile import competition_position_counts, competition_profile, load_competition_candidate
 from scoutwise_pro_module.team_fit import eligible_roles
 from scoutwise_pro_module.comparison_insights import ComparisonCategoryEvidence
-from scoutwise_pro_module.league_fit_verdict import weighted_verdict, VERDICT_LABELS
+from scoutwise_pro_module.league_fit_verdict import display_verdict, weighted_verdict, VERDICT_LABELS
 
 class LeagueFitIn(BaseModel):
     discoveryContext: DiscoveryAnalysisContext | None = None
@@ -160,6 +160,6 @@ def league_fit_insights(db, payload, language):
                                'metrics': [metric.model_dump() for metric in category.metrics]})
         if not values['overall'].strip() or any(not value.strip() for value in values['recommendation'].values()):
             raise ValueError('Empty insight')
-        return {**values, 'verdict': verdict, 'categories': categories}
+        return {**values, 'verdict': display_verdict(verdict, assessment), 'categories': categories}
     except Exception as exc:
         raise HTTPException(status_code=502, detail='League fit insights could not be generated') from exc

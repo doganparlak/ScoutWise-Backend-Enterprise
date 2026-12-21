@@ -5,8 +5,10 @@ import uuid
 from uuid import UUID
 from threading import Lock
 
+from player_pool_module.portraits import player_portraits
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from coach_pool_module.portraits import team_payload
 from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 
@@ -43,8 +45,8 @@ def team_id(team):
     return value
 
 
-def favorite_out(row):
-    return {'favoriteId': str(row['id']), 'team': row['team_payload'],
+def favorite_out(row, db):
+    return {'favoriteId': str(row['id']), 'team': team_payload(db, row['team_payload']),
             'createdAt': row['created_at'], 'updatedAt': row['updated_at'],
             'latestReportId': str(row['latest_report_id']) if row.get('latest_report_id') else None}
 
@@ -62,7 +64,7 @@ def save_team(db, user_id, team):
         RETURNING id,team_payload,created_at,updated_at''',
         {'user_id': user_id, 'team_id': tid, 'name': team.name, 'country': team.country,
          'league_id': team.leagueId, 'league': team.league, 'payload': json.dumps(snapshot)}).mappings().one()
-    return favorite_out(row)
+    return favorite_out(row, db)
 
 
 @router.get('/favorite-teams/ids')
@@ -81,7 +83,7 @@ def list_teams(user_id: str = Depends(require_auth), db=Depends(get_db)):
               AND report_content IS NOT NULL
             ORDER BY report_ready_at DESC,id LIMIT 1) r ON TRUE
         WHERE f.user_id=:user_id ORDER BY f.created_at DESC,f.id''', {'user_id': user_id}).mappings().all()
-    return [favorite_out(row) for row in rows]
+    return [favorite_out(row, db) for row in rows]
 
 
 @router.post('/favorite-teams')
@@ -125,8 +127,8 @@ def upgrade_report_content(db, report_id, user_id, content, team_id, lang):
         return upgraded
 
 
-def report_out(row, include_content=False):
-    result = {'id': str(row['id']), 'teamId': row['team_id'], 'team': row['team_payload'],
+def report_out(row, db, include_content=False):
+    result = {'id': str(row['id']), 'teamId': row['team_id'], 'team': team_payload(db, row['team_payload']),
               'fixtureIds': row['fixture_ids'], 'matches': row['matches_payload'],
               'language': row['language'], 'status': row['report_status'],
               'createdAt': row['created_at'], 'updatedAt': row['updated_at'], 'readyAt': row['report_ready_at']}
@@ -143,10 +145,11 @@ def list_reports(team_id: int = Query(gt=0), limit: int = Query(default=50, ge=1
     rows = execute(db, f'''SELECT {REPORT_COLUMNS} FROM enterprise_team_reports
         WHERE user_id=:user_id AND team_id=:team_id AND report_status='ready'
         ORDER BY report_ready_at DESC,id LIMIT :limit''', {'user_id': user_id, 'team_id': team_id, 'limit': limit}).mappings().all()
-    return [report_out(row) for row in rows]
+    return [report_out(row, db) for row in rows]
 
 
 @router.get('/team-analysis/reports/{report_id}')
+@player_portraits
 def get_report(report_id: UUID, user_id: str = Depends(require_auth), db=Depends(get_db)):
     row = execute(db, f'''SELECT {REPORT_COLUMNS},report_content FROM enterprise_team_reports
         WHERE id=:id AND user_id=:user_id AND report_status='ready' ''',
@@ -156,7 +159,7 @@ def get_report(report_id: UUID, user_id: str = Depends(require_auth), db=Depends
     upgraded = upgrade_report_content(db, str(row['id']), user_id, row['report_content'], row['team_id'], row['language'])
     from api_module.dashboard_workspace import record_ready_report_open
     record_ready_report_open(db,user_id,'team',report_id)
-    return report_out({**row, 'report_content': upgraded}, True)
+    return report_out({**row, 'report_content': upgraded}, db, True)
 
 
 @router.get('/dashboard/team-reports')
@@ -164,7 +167,7 @@ def dashboard_reports(limit: int = Query(default=10, ge=1, le=50), offset: int =
     rows = execute(db, f'''SELECT {REPORT_COLUMNS} FROM enterprise_team_reports
         WHERE user_id=:user_id AND report_status='ready'
         ORDER BY report_ready_at DESC,id LIMIT :limit OFFSET :offset''', {'user_id': user_id, 'limit': limit, 'offset': offset}).mappings().all()
-    return [report_out(row) for row in rows]
+    return [report_out(row, db) for row in rows]
 
 
 @router.get('/dashboard/portfolio-counts')

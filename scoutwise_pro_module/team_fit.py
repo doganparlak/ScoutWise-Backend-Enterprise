@@ -497,7 +497,7 @@ def get_team_fit(db, payload: TeamFitIn, accept_language):
     # Restrict metrics and role counts to this team, never previous clubs.
     peer_rows = db.execute(text("""SELECT pc.player_id, pc.player_name, pc.position_counts,
             pc.match_count, pc.stats,
-            (SELECT image_url FROM enterprise_player_images image
+            (SELECT image_url FROM enterprise_player_portraits image
              WHERE image.player_id = pc.player_id AND image.image_status = 'available'
              LIMIT 1) AS image_url
         FROM player_comp_data pc
@@ -558,7 +558,7 @@ def get_team_fit(db, payload: TeamFitIn, accept_language):
         'eligible_positional_peers': [{key: value for key, value in peer.items() if key != 'imageUrl'} for peer in peers],
         'metric_families': {'player': metric_families(candidate_stats), 'team': metric_families(team_stats)},
     }
-    from scoutwise_pro_module.league_fit_verdict import weighted_percentile_verdict, VERDICT_LABELS
+    from scoutwise_pro_module.league_fit_verdict import display_verdict, weighted_percentile_verdict, VERDICT_LABELS
     verdict = None
     try:
         assessment = weighted_percentile_verdict(candidate_stats, verdict_cohort, roles)
@@ -598,7 +598,8 @@ CLASSIFICATION FOR THIS ASSESSMENT: fixed_verdict is null. Choose exactly one ve
         raise HTTPException(status_code=502, detail='Team fit insights could not be generated') from exc
     if verdict is None:
         verdict = {'key': result.verdict.key, 'label': VERDICT_LABELS[result.verdict.key]['tr' if lang == 'tr' else 'en']}
-    response['insights']['verdict'] = verdict
+    response['insights']['verdict'] = display_verdict(
+        verdict, assessment, minimum_sample_met=len(verdict_cohort) >= 2)
     peer_groups = {ROLE_GROUP.get(role, role) for role in benchmark_roles}
     candidate_groups = dict.fromkeys(ROLE_GROUP.get(role, role) for role in roles)
     response['comparedRoleGroups'] = comparison_role_groups(group for group in candidate_groups if group in peer_groups)

@@ -35,7 +35,7 @@ def load_report_reference(db,user_id,kind,report_id):
                    {'uid':user_id,'kind':kind,'id':str(report_id)}).mappings().first()
     if row is None:
         raise HTTPException(404,'Saved report not found')
-    return report_summary(row)
+    return report_summary(row, db)
 
 
 @router.get('/report-center/item')
@@ -51,7 +51,7 @@ def saved_references(db,user_id,refs):
         FROM jsonb_array_elements(CAST(:refs AS jsonb)) WITH ORDINALITY ref(value,position)
         JOIN reports r ON r.kind=ref.value->>'kind' AND r.id=ref.value->>'id'
         ORDER BY ref.position'''),{'uid':user_id,'refs':json.dumps(refs)}).mappings().all()
-    return [{**report_summary(row),**({'openedAt':row['opened_at']} if row['opened_at'] else {})} for row in rows]
+    return [{**report_summary(row, db),**({'openedAt':row['opened_at']} if row['opened_at'] else {})} for row in rows]
 
 
 def record_ready_report_open(db,user_id,kind,report_id):
@@ -110,7 +110,7 @@ def workspace(user_id: str=Depends(require_auth),db=Depends(get_db)):
         FROM enterprise_favorite_matches m WHERE m.user_id=:uid AND m.fixture_id=chosen.fixture_id),'[]'::jsonb) AS reports
       FROM chosen ORDER BY category DESC,CASE WHEN category='upcoming' THEN starting_at END,CASE WHEN category='completed' THEN starting_at END DESC'''),{'uid':user_id}).mappings().all()
     return {'counts':counts,'readyReports':sum(ready_counts.values()),'readyCounts':ready_counts,
-            'latest':[report_summary(row) for row in latest],
+            'latest':[report_summary(row, db) for row in latest],
             'recent':saved_references(db,user_id,state.get('recent_reports') or []),
             'pinned':saved_references(db,user_id,state.get('pinned_reports') or []),
             'activity':[{'id':r['id'],'kind':r['kind'],'title':r['title'],'status':r['display_status'],'updatedAt':r['updated_at']} for r in activity],

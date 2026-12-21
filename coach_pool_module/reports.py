@@ -4,8 +4,10 @@ import json
 from threading import Lock
 from uuid import UUID
 
+from player_pool_module.portraits import player_portraits, resolve_players
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ValidationError
+from coach_pool_module.portraits import coach_payload
 from sqlalchemy import text
 
 from api_module.database import get_db
@@ -40,8 +42,8 @@ def section_key(section, payload):
     return section + ':' + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
 
-def report_out(row):
-    return {'id': str(row['id']), 'coach': row['coach_payload'], 'history': row['history_payload'],
+def report_out(row, db):
+    return {'id': str(row['id']), 'coach': coach_payload(db, row['coach_payload'], row.get('coach_id')), 'history': row['history_payload'],
             'periodIds': row['period_ids'], 'language': row['language'], 'status': row['report_status'],
             'error': row['report_error'], 'createdAt': row['created_at'], 'updatedAt': row['updated_at']}
 
@@ -55,24 +57,27 @@ def load_report(db, user_id, report_id):
 
 
 @router.get('/coach-reports')
+@player_portraits
 def list_reports(coach_id: int = Query(gt=0), language: str | None = None,
                  user_id: str = Depends(require_auth), db=Depends(get_db)):
     rows = db.execute(text('''SELECT * FROM enterprise_coach_reports WHERE user_id=:uid AND coach_id=:cid
         AND (:lang IS NULL OR language=:lang) ORDER BY created_at DESC, id DESC LIMIT 100'''),
         {'uid': user_id, 'cid': coach_id, 'lang': language}).mappings().all()
-    return [report_out(row) for row in rows]
+    return [report_out(row, db) for row in rows]
 
 
 @router.get('/coach-reports/{report_id}')
+@player_portraits
 def get_report(report_id: UUID, user_id: str = Depends(require_auth), db=Depends(get_db)):
     row=load_report(db,user_id,report_id)
     if row['report_status']=='ready':
         from api_module.dashboard_workspace import record_ready_report_open
         record_ready_report_open(db,user_id,'coach',report_id)
-    return report_out(row)
+    return report_out(row, db)
 
 
 @router.post('/coach-reports')
+@player_portraits
 def create_report(body: ReportIn, user_id: str = Depends(require_auth), db=Depends(get_db)):
     ids = sorted(set(body.periodIds))
     selection = hashlib.sha256(json.dumps(ids).encode()).hexdigest()
@@ -128,7 +133,7 @@ def create_report(body: ReportIn, user_id: str = Depends(require_auth), db=Depen
             row = load_report(db, user_id, row['id'])
             if row['report_status'] != 'ready':
                 raise HTTPException(502, 'Coach report generation failed')
-    return report_out(row)
+    return report_out(row, db)
 
 
 def save_section(db, row, key, value, *, usage=None):
@@ -147,6 +152,7 @@ def save_section(db, row, key, value, *, usage=None):
 
 
 @router.post('/coach-reports/{report_id}/sections')
+@player_portraits
 def report_section(report_id: UUID, body: SectionIn, user_id: str = Depends(require_auth), db=Depends(get_db)):
     functions = {
         'comparison': (comparison.ComparisonRequest, comparison.compare_coach_scopes),
@@ -205,5 +211,5 @@ def report_section(report_id: UUID, body: SectionIn, user_id: str = Depends(requ
     if body.section in ('tactics', 'profiles') and body.payload.get('stream'):
         build = tactics.build_tactics if body.section == 'tactics' else profiles.build_profiles
         first = build(db, row['coach_id'], row['history_payload'], parsed.periodIds, include_ai=False)
-        return progressive_response(first, generate)
+        return progressive_response(first, lambda: resolve_players(db, generate()))
     return generate()

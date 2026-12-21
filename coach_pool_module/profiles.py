@@ -321,7 +321,7 @@ def hydrate_player_images(db,value):
     pool_players=[player for period in value.get('playerPool',[]) for player in period['players']]
     ids=sorted({player['id'] for player in players+pool_players})
     if not ids:return
-    rows=db.execute(text("SELECT player_id,image_url FROM enterprise_player_images WHERE player_id=ANY(CAST(:ids AS bigint[])) AND image_status='available'"),{'ids':ids}).mappings().all()
+    rows=db.execute(text("SELECT player_id,image_url FROM enterprise_player_portraits WHERE player_id=ANY(CAST(:ids AS bigint[])) AND image_status='available'"),{'ids':ids}).mappings().all()
     images={int(row['player_id']):row['image_url'] for row in rows}
     for player in players+pool_players:player['imageUrl']=images.get(player['id'])
 

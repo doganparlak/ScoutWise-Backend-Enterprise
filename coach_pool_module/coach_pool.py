@@ -2,6 +2,7 @@
 from datetime import date
 
 from pydantic import BaseModel, Field
+from coach_pool_module.portraits import choose_portrait
 from sqlalchemy import text
 
 from match_analysis_module.current_leagues import load_current_teams, fold
@@ -53,7 +54,7 @@ def load_coach_profiles(db, filters, team_ids):
     # LIKE metacharacters in coach names are literal.
     pattern = query.replace('!', '!!').replace('%', '!%').replace('_', '!_')
     records = db.execute(text(f"""
-        SELECT coach_name, image_url, image_status, profile_data, current.appointments
+        SELECT coach_name, image_url, image_status, custom_image_url, profile_data, current.appointments
         FROM public.enterprise_coach_images
         CROSS JOIN LATERAL (
             SELECT COALESCE(jsonb_agg(appointment ORDER BY appointment->>'start' DESC NULLS LAST), '[]'::jsonb) AS appointments
@@ -81,7 +82,7 @@ def load_coach_profiles(db, filters, team_ids):
         raise ValueError('Too many coaches matched. Please narrow your search.')
     return [
         {**record['profile_data'], 'display_name': record['coach_name'], 'current_appointments': record['appointments'],
-         'image_path': record['image_url'] if record['image_status'] == 'available' else None}
+         'image_path': choose_portrait(record['image_url'] if record['image_status'] == 'available' else None, record['custom_image_url'])}
         for record in records
     ]
 

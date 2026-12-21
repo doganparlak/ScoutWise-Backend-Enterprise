@@ -133,6 +133,7 @@ def search_team_pool(
             "leagueId": int(row["league_id"]) if row["league_id"] is not None else None,
             "logoUrl": detail.get("logoUrl"),
             "city": detail.get("city") or "",
+            "coachId": detail.get("coachId"),
             "coachName": detail.get("coachName") or "",
             "coachImageUrl": detail.get("coachImageUrl"),
             "playerCount": int(detail.get("playerCount") or 0),
@@ -174,6 +175,7 @@ def _get_team_details(team_id: int) -> dict[str, Any]:
         "country": (team.get("country") or {}).get("name") or "",
         "logoUrl": team.get("image_path"),
         "city": venue.get("city_name") or "",
+        "coachId": coach.get("id"),
         "coachName": coach.get("display_name") or coach.get("name") or "",
         "coachImageUrl": coach.get("image_path"),
         "playerCount": len(player_ids),
@@ -492,6 +494,7 @@ def get_fixture(
             for side, detail in zip(sides, details):
                 compact[side] = {
                     **(compact.get(side) or {}),
+                    "coachId": detail.get("coachId"),
                     "coachName": detail.get("coachName") or "",
                     "coachImageUrl": detail.get("coachImageUrl"),
                     "playerCount": int(detail.get("playerCount") or 0),

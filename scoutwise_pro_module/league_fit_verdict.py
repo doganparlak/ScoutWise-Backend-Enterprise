@@ -33,6 +33,13 @@ def verdict_for_score(score):
     return next(key for floor, key in BANDS if score >= floor)
 
 
+def display_verdict(verdict, assessment, *, minimum_sample_met=True):
+    """Expose only measured scores supported by the comparison sample."""
+    if assessment is None or not minimum_sample_met:
+        return verdict
+    return {**verdict, 'score': round(max(0, min(100, assessment['score'])), 1)}
+
+
 def metric_key(value):
     return re.sub(r'[^a-z0-9]', '', value.lower().replace('%', 'percentage').replace('&', 'and'))
 

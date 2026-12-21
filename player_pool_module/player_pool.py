@@ -24,7 +24,7 @@ PLAYER_IMAGE_JOIN = """
         -- An indexed lookup per candidate avoids repeated full image scans when
         -- combined filters make the planner underestimate the candidate count.
         LEFT JOIN LATERAL (
-            SELECT image_url FROM enterprise_player_images images
+            SELECT image_url FROM enterprise_player_portraits images
             WHERE images.player_id = CASE
                 WHEN COALESCE(metadata->>'player_id', '') ~ '^[0-9]+([.]0+)?$'
                 THEN trunc((metadata->>'player_id')::numeric)::bigint ELSE NULL END
