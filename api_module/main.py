@@ -120,6 +120,7 @@ from api_module.utilities import (
     normalize_lang,
     revoke_session,
     send_email_code,
+    send_enterprise_welcome_email,
     user_row_to_dict,
     verify_email_code,
     verify_pw,
@@ -1075,6 +1076,7 @@ def request_signup_code(
 @app.post("/auth/verify_signup_code")
 def verify_signup_code(
     body: VerifySignupIn,
+    background_tasks: BackgroundTasks,
     accept_language: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
@@ -1085,17 +1087,18 @@ def verify_signup_code(
     if not user_id:
         raise HTTPException(status_code=400, detail=msg("invalid_or_expired_code", accept_language))
 
-    db.execute(
+    first_verification = db.execute(
         text(
             """
             UPDATE enterprise_users
             SET is_email_verified = TRUE,
                 updated_at = NOW()
-            WHERE id = :id
+            WHERE id = :id AND is_email_verified IS NOT TRUE
+            RETURNING id
             """
         ),
         {"id": user_id},
-    )
+    ).scalar_one_or_none() is not None
     if usage_ledger_available(db):
         grant_enterprise_welcome_usage(db, user_id)
     db.commit()
@@ -1122,6 +1125,10 @@ def verify_signup_code(
         },
     )
     db.commit()
+    if first_verification:
+        background_tasks.add_task(
+            send_enterprise_welcome_email, row["email"], row["ui_language"] or accept_language
+        )
     return {"token": token, "user": {**user_row_to_dict(row), **enterprise_usage_snapshot(db, user_id)}}
 
 

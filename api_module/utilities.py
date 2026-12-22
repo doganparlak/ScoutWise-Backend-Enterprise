@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import hmac
+import logging
 import os
 import random
 import re
@@ -389,16 +390,18 @@ def send_email_code(
         )
         body = (
             "Merhaba,\n\n"
-            "ScoutWise Enterprise hesabını doğrulamak için aşağıdaki 6 haneli kodu kullan:\n\n"
+            "ScoutWise Enterprise hesabını oluşturmak için aşağıdaki doğrulama kodunu kullan.\n\n"
             f"{code}\n\n"
-            f"Kod {CODE_EXPIRY_MINUTES} dakika içinde geçerliliğini yitirir.\n\n"
-            "Sevgiler,\nScoutWise Support"
+            f"Bu kod {CODE_EXPIRY_MINUTES} dakika boyunca geçerlidir. Güvenliğin için kodunu kimseyle paylaşma.\n\n"
+            "Bu işlemi sen başlatmadıysan bu e-postayı dikkate almayabilirsin.\n\n"
+            "ScoutWise Ekibi"
         ) if is_tr else (
-            "Dear User,\n\n"
-            "Use this 6-digit code to verify your ScoutWise Enterprise account:\n\n"
+            "Hi,\n\n"
+            "Use the verification code below to complete your ScoutWise Enterprise registration.\n\n"
             f"{code}\n\n"
-            f"The code expires in {CODE_EXPIRY_MINUTES} minutes.\n\n"
-            "Best,\nScoutWise Support"
+            f"This code is valid for {CODE_EXPIRY_MINUTES} minutes. For your security, never share it with anyone.\n\n"
+            "If you didn’t request this code, you can safely ignore this email.\n\n"
+            "The ScoutWise Team"
         )
     else:
         subject = (
@@ -408,20 +411,24 @@ def send_email_code(
         )
         body = (
             "Merhaba,\n\n"
-            "Parolanı sıfırlamak için aşağıdaki 6 haneli kodu kullan:\n\n"
+            "ScoutWise Enterprise hesabının parolasını sıfırlamak için aşağıdaki doğrulama kodunu kullan.\n\n"
             f"{code}\n\n"
-            f"Kod {CODE_EXPIRY_MINUTES} dakika içinde geçerliliğini yitirir.\n\n"
-            "Sevgiler,\nScoutWise Support"
+            f"Bu kod {CODE_EXPIRY_MINUTES} dakika boyunca geçerlidir. Güvenliğin için kodunu kimseyle paylaşma.\n\n"
+            "Parola sıfırlama talebinde bulunmadıysan bu e-postayı dikkate almayabilirsin. "
+            "Mevcut parolan değişmeyecektir.\n\n"
+            "ScoutWise Ekibi"
         ) if is_tr else (
-            "Dear User,\n\n"
-            "Use this 6-digit code to reset your password:\n\n"
+            "Hi,\n\n"
+            "Use the verification code below to reset your ScoutWise Enterprise account password.\n\n"
             f"{code}\n\n"
-            f"The code expires in {CODE_EXPIRY_MINUTES} minutes.\n\n"
-            "Best,\nScoutWise Support"
+            f"This code is valid for {CODE_EXPIRY_MINUTES} minutes. For your security, never share it with anyone.\n\n"
+            "If you didn’t request a password reset, you can safely ignore this email. "
+            "Your current password will remain unchanged.\n\n"
+            "The ScoutWise Team"
         )
 
     msg = MIMEMultipart()
-    msg["From"] = se
+    msg["From"] = "no-reply@scoutwise.ai"
     msg["To"] = receiver_email
     msg["Subject"] = subject
     msg.attach(MIMEText(body, "plain"))
@@ -438,3 +445,69 @@ def send_email_code(
                 server.quit()
             except Exception:
                 pass
+
+
+def send_enterprise_welcome_email(receiver_email: str, lang: Optional[str]) -> None:
+    config = settings["email"]
+    sender = config["sender_email"]
+    password = config["sender_password"]
+    if not (sender and password and config["smtp_server"] and config["smtp_port"]):
+        return
+
+    is_tr = normalize_lang(lang) != "en"
+    subject = "ScoutWise Enterprise’a hoş geldiniz!" if is_tr else "Welcome to ScoutWise Enterprise!"
+    body = (
+        "Merhaba,\n"
+        "\n"
+        "ScoutWise Enterprise’a hoş geldiniz. Hesabınız hazır.\n"
+        "\n"
+        "ScoutWise Enterprise ile transfer çalışmalarınızı, rakip analizlerinizi ve maç hazırlığınızı "
+        "tek bir platformda yürütebilirsiniz.\n"
+        "\n"
+        "Oyuncu keşfine takımınızın ihtiyaçlarını belirleyerek başlayın. Adayları pozisyonlarına ve "
+        "performans verilerine göre karşılaştırın, oyun planınıza ve liginize uyumlarını değerlendirin."
+        " Yakından izlemek istediğiniz oyuncuları portföyünüze ekleyin.\n"
+        "\n"
+        "Maça hazırlanırken takım ve maç raporlarını teknik direktör analizleriyle birlikte inceleyin. "
+        "Rakibinizin son karşılaşmalarda hangi dizilişleri tercih ettiğini ve oyun yaklaşımının nasıl "
+        "değiştiğini değerlendirin.\n"
+        "\n"
+        "Animasyonlu Taktik Tahtası’nda oyuncu ve top hareketlerini canlandırarak maç planınızı "
+        "ekibinize adım adım gösterebilirsiniz.\n"
+        "\n"
+        "Keyifli kullanımlar,\n"
+        "ScoutWise Ekibi"
+    ) if is_tr else (
+        "Hello,\n"
+        "\n"
+        "Welcome to ScoutWise Enterprise. Your account is ready.\n"
+        "\n"
+        "With ScoutWise Enterprise, you can manage player recruitment, opposition analysis, and match "
+        "preparation on one platform.\n"
+        "\n"
+        "Start your player search by identifying your team’s needs. Compare candidates by position and "
+        "performance data, then assess how well they fit your game plan and your league. Add players "
+        "you want to monitor closely to your portfolio.\n"
+        "\n"
+        "As you prepare for a match, review team and match reports alongside head coach analyses. Look "
+        "at which formations your opponents have favored in recent matches and how their approach to "
+        "the game has evolved.\n"
+        "\n"
+        "On the Animated Tactics Board, you can animate player and ball movements to walk your team "
+        "through your match plan step by step.\n"
+        "\n"
+        "Enjoy ScoutWise,\n"
+        "The ScoutWise Team"
+    )
+
+    try:
+        message = MIMEText(body, "plain", "utf-8")
+        message["From"] = "onboarding@scoutwise.ai"
+        message["To"] = receiver_email
+        message["Subject"] = subject
+        with smtplib.SMTP(config["smtp_server"], config["smtp_port"], timeout=15) as server:
+            server.starttls()
+            server.login(sender, password)
+            server.sendmail(sender, receiver_email, message.as_string())
+    except Exception:
+        logging.getLogger(__name__).warning("Enterprise welcome email could not be sent")
