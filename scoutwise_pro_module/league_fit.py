@@ -137,7 +137,7 @@ Return only the narrative fields requested by the schema. Do not select or filte
 
 
 def league_fit_insights(db, payload, language):
-    from chatbot_module.chatbot import CHAT_LLM
+    from scoutwise_pro_module.model import CHAT_LLM
     context = league_fit_data(db, payload)
     assessment = weighted_verdict(context['candidate']['content'], [peer['content'] for peer in context['cohort']])
     lang = 'tr' if normalize_lang(language) == 'tr' else 'en'

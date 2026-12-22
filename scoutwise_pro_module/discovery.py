@@ -338,7 +338,7 @@ def discover_players(db,user_id,payload,language):
         entry['metrics'] = player_metrics(entry['row']['content'])
     required=min(MAX_DISCOVERY_PLAYERS,len(shortlist),remaining)
     evidence={'output_language':normalize_lang(language),'description':payload.description,'strategy':strategy,'useWeights':payload.useWeights,'weights':payload.weights if payload.useWeights else {},'groupWeights':payload.groupWeights if payload.useWeights else {},'required_count':required,'shortlist':[{'playerId':int(entry['row']['id']),'name':entry['row']['content'].get('player_name'),'team':entry['row']['content'].get('team_name'),'age':entry['row']['content'].get('age'),'roles':sorted(entry['roles']),'matchedRole':entry['matchedRole'],'shortlistRank':index+1,'metrics':entry['metrics'],'contextMetrics':{key:value for key,value in player_metrics(entry['row']['content'],include_context=True).items() if key in CONTEXT_METRICS}} for index,entry in enumerate(shortlist)]}
-    from chatbot_module.chatbot import CHAT_LLM
+    from scoutwise_pro_module.model import CHAT_LLM
     valid={int(entry['row']['id']):entry['row'] for entry in shortlist}
     for attempt in range(2):
         try:

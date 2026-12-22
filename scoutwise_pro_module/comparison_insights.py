@@ -135,8 +135,7 @@ Produce short, useful football insight rather than statistics narration. No head
 def get_comparison_insights(
     db: Session, payload: ProComparisonInsightsIn, accept_language: str | None, *, user_id: str,
 ):
-    # Reuse exactly the ChatOpenAI client used by Pro's existing named comparison agent.
-    from chatbot_module.chatbot import CHAT_LLM
+    from scoutwise_pro_module.model import CHAT_LLM
 
     lang = normalize_lang(accept_language) or 'en'
     rows = db.execute(

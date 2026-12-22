@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from api_module.chat_model import create_chat_model, match_report_model
 from report_module.penalty_xg import PENALTY_XG, penalty_xg_sample, penalty_xg_average
 from report_module.progress import emit_progress
 from report_module.terminology import FOOTBALL_TERMINOLOGY_GUIDANCE
@@ -569,9 +570,7 @@ def _build_report_overview_summary(report: dict[str, Any], lang: str) -> list[di
     if not os.getenv("OPENAI_API_KEY"):
         return fallback
     try:
-        from langchain_openai import ChatOpenAI
-
-        model = os.getenv("OPENAI_MATCH_REPORT_MODEL", os.getenv("OPENAI_REPORT_MODEL", "gpt-5.6-luna"))
+        model = match_report_model()
         language = "Turkish" if lang == "tr" else "English"
         section_count = len(categories)
         section_order = ", ".join(categories_en)
@@ -590,7 +589,7 @@ def _build_report_overview_summary(report: dict[str, Any], lang: str) -> list[di
             if not has_territory
             else ""
         )
-        response = ChatOpenAI(model=model, api_key=os.environ["OPENAI_API_KEY"], temperature=0.2).invoke([
+        response = create_chat_model(model=model, api_key=os.environ["OPENAI_API_KEY"], temperature=0.2).invoke([
             (
                 "system",
                 f"You are ScoutWise Enterprise's lead football-report editor. Return only a valid JSON array of exactly {section_count} objects, in this exact report-section order: {section_order}. Translate category names naturally into the requested language. Every object must contain exactly category, summary, and sub_bullets. Keep exactly these sections and be highly concise. summary must be a cohesive, evidence-led synthesis of 20-30 words containing only the section's decisive interpretation. Every sub-bullet object must contain exactly label and text, with text limited to 10-18 words. Apply these counts strictly: Match Card, Timeline, and Regional Play Distribution have zero sub-bullets; {momentum_instruction}Team Comparison, Team Analysis, and Player Analysis have exactly two. For Team Comparison and Team Analysis, create one sub-bullet per team and use that team's exact name as the label. For Player Analysis, select one featured player from each team with a recorded selection and use the player's full name as the label; never select two players from the same team. Synthesize the supplied match evidence and findings. Treat pressure averages as relative intensity and do not quote raw pressure scores. State only supported interpretations and what the evidence positively indicates. Never add defensive capability caveats such as 'does not prove', 'cannot determine', 'cannot establish', 'alone is insufficient', 'the data does not show', or their equivalents. In Regional Play Distribution especially, describe the supported spatial pattern, channel use, central versus wide concentration, and proximity to dangerous end areas without explaining what cannot be inferred. Preserve distinctions between observation, correlation, and causation through careful affirmative wording, not disclaimer sentences. Never invent data, attack direction, roles, or events.{pressure_guard}{territory_guard} Avoid repeating the same fact across sections. Use polished, direct football-analysis language without markdown, bullet characters, recommendations, or generic filler." + FOOTBALL_TERMINOLOGY_GUIDANCE,
@@ -899,10 +898,7 @@ def generate_match_report(fixture_id: int, lang: str = "en", build_narratives: b
             emit_progress(report, "match_profiles")
         report["overview_summary"] = _build_report_overview_summary(report, lang)
         emit_progress(report, "overview_summary")
-    report["analysis_model"] = os.getenv(
-        "OPENAI_MATCH_REPORT_MODEL",
-        os.getenv("OPENAI_REPORT_MODEL", "gpt-5.6-luna"),
-    )
+    report["analysis_model"] = match_report_model()
     return report
 
 
@@ -1049,9 +1045,8 @@ def build_team_report_metrics(
         if narrative is not None:
             narrative.update(category_messages=messages, category_fallback=fallback)
             return aggregate, fallback
-        from langchain_openai import ChatOpenAI
-        response = ChatOpenAI(
-            model=os.getenv("OPENAI_MATCH_REPORT_MODEL", os.getenv("OPENAI_REPORT_MODEL", "gpt-5.6-luna")),
+        response = create_chat_model(
+            model=match_report_model(),
             api_key=os.environ["OPENAI_API_KEY"], temperature=0.2,
         ).invoke(messages)
         raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", str(response.content or "").strip(), flags=re.I)
@@ -1276,10 +1271,9 @@ def build_team_report_player_perspectives(
         "aggregated_selected_match_metrics": nonzero_evidence(player["metrics"]),
     } for player, selection in chosen]
     try:
-        from langchain_openai import ChatOpenAI
         language = "Turkish" if lang == "tr" else "English"
-        response = ChatOpenAI(
-            model=os.getenv("OPENAI_MATCH_REPORT_MODEL", os.getenv("OPENAI_REPORT_MODEL", "gpt-5.6-luna")),
+        response = create_chat_model(
+            model=match_report_model(),
             api_key=os.environ["OPENAI_API_KEY"], temperature=0.2,
         ).invoke([
             ("system", "You are ScoutWise Enterprise's senior player-performance analyst. Return only a valid JSON object keyed by player_id. Each value must be a single-paragraph 30-40 word interpretation in the requested language. Use the same methodology throughout. For featured players, write an exclusively positive, evidence-led assessment emphasizing the strongest position-relevant aggregated metrics and their football meaning; never mention a weakness. For development players, write an exclusively weakness-focused diagnosis using low efficiency, errors, discipline, lost actions, missed chances, or low position-relevant output; never praise or soften. Never cite zero-valued metrics. Use only supplied evidence, lead with the conclusion, keep numerical facts brief, and prioritise interpretation over listing. Translate all metric concepts naturally; in Turkish never use English metric names and write percentages as %42. Never invent tactics, causation, benchmarks, or recommendations. No markdown or headings." + FOOTBALL_TERMINOLOGY_GUIDANCE),
@@ -1339,10 +1333,9 @@ def build_team_report_momentum_perspectives(
 
 
     try:
-        from langchain_openai import ChatOpenAI
         language = "Turkish" if lang == "tr" else "English"
-        response = ChatOpenAI(
-            model=os.getenv("OPENAI_MATCH_REPORT_MODEL", os.getenv("OPENAI_REPORT_MODEL", "gpt-5.6-luna")),
+        response = create_chat_model(
+            model=match_report_model(),
             api_key=os.environ["OPENAI_API_KEY"], temperature=0.2,
         ).invoke([
             ("system", "You are ScoutWise Enterprise's senior football momentum analyst. Return only valid JSON with exactly firstHalf and secondHalf. Write 40-60 words for each in the requested language. Analyse the named team's recurring pressure pattern across all selected matches, not a chronological retelling of every match. Identify the clearest repeated dominant and lost-control minute bands, changes after goals or substitutions when supported, and whether pressure was sustained or fragmented. Treat relationships as coincidence, never proven causation. Do not mention raw pressure-index values, red cards, unavailable tactics, recommendations, or opponent names. Keep facts brief and make the football inference dominant. In Turkish use natural terminology and no English metric names. No markdown or headings." + FOOTBALL_TERMINOLOGY_GUIDANCE),
@@ -1819,9 +1812,8 @@ def build_team_report_score_flow_profile(
     if not include_ai or not reports or not os.getenv("OPENAI_API_KEY"):
         return {"states": states, "perspectives": fallback}
     try:
-        from langchain_openai import ChatOpenAI
         narrative_states = rate_evidence(states)
-        response = ChatOpenAI(model=os.getenv("OPENAI_MATCH_REPORT_MODEL", os.getenv("OPENAI_REPORT_MODEL", "gpt-5.6-luna")), api_key=os.environ["OPENAI_API_KEY"], temperature=.2).invoke([
+        response = create_chat_model(model=match_report_model(), api_key=os.environ["OPENAI_API_KEY"], temperature=.2).invoke([
             ("system", "You are ScoutWise Enterprise's senior game-state analyst. Return only valid JSON with exactly level, ahead and behind. Write one concise 25-30 word professional interpretation for each state in the requested language. Prioritize time shares, distinct-match transition/outcome percentages and goals per 90 minutes spent specifically in that state. Each transition counts once per match; the denominator is matches entering the state. Transition percentages may overlap and need not sum to 100%. Winning after leading does not mean the lead was never lost. Cite at most two numerical facts. Make football inference dominant, not a statistical recap. Account for small match counts and avoid confident generalizations from few matches. Null is unavailable, never zero. Do not infer tactics or causation. No recommendations or markdown." + FOOTBALL_TERMINOLOGY_GUIDANCE),
             ("human", f"Language: {'Turkish' if lang == 'tr' else 'English'}\nTeam: {team_name}\nNormalized score-state evidence: {json.dumps(narrative_states, ensure_ascii=False)}"),
         ])
@@ -1916,7 +1908,6 @@ def build_team_report_overview(
     if not reports or not os.getenv("OPENAI_API_KEY"):
         return fallback
     try:
-        from langchain_openai import ChatOpenAI
         # The modal and PDF already build these rows from structured evidence.
         keys = [key for key in section_titles if key not in {"momentum", "attack", "defense", "strengths", "weaknesses"}]
         visible_evidence = {key: evidence[key] for key in keys}
@@ -1940,7 +1931,7 @@ def build_team_report_overview(
                  + overview_system.removesuffix(FOOTBALL_TERMINOLOGY_GUIDANCE)),
                 ("human", category_input + "\n\n" + overview_input),
             ]
-        response = ChatOpenAI(model=os.getenv("OPENAI_MATCH_REPORT_MODEL", os.getenv("OPENAI_REPORT_MODEL", "gpt-5.6-luna")), api_key=os.environ["OPENAI_API_KEY"], temperature=.2).invoke(messages)
+        response = create_chat_model(model=match_report_model(), api_key=os.environ["OPENAI_API_KEY"], temperature=.2).invoke(messages)
         parsed = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", str(response.content or "").strip(), flags=re.I))
         if not isinstance(parsed, dict):
             raise ValueError("team overview response root was not a JSON object")

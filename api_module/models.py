@@ -2,7 +2,7 @@ from datetime import date as CalendarDate
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 class SignUpIn(BaseModel):
@@ -582,12 +582,18 @@ class EnterpriseProStrategySavedOut(EnterpriseProStrategySavedIn):
     updatedAt: str
 
 
-class EnterpriseProChatIn(BaseModel):
-    selected_player_id: Optional[int] = Field(default=None, gt=0)
-    message: str = Field(min_length=1, max_length=4000)
-    session_id: Optional[str] = "default"
-    strategy: Optional[str] = None
-    tutorial_mode: Optional[bool] = False
+class EnterprisePlayerInspectionIn(BaseModel):
+    # Older clients send the record ID as a string plus obsolete chat fields.
+    selected_player_id: int = Field(gt=0, le=9223372036854775807)
+
+    @field_validator("selected_player_id", mode="before")
+    @classmethod
+    def validate_record_id(cls, value):
+        if isinstance(value, str) and value.isascii() and value.isdigit():
+            return value
+        if type(value) is not int:
+            raise ValueError("Expected a player record ID")
+        return value
 
 
 class LeagueInsightsIn(BaseModel):

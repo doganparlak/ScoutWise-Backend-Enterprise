@@ -1,4 +1,5 @@
 """Structured profile generation with one bounded retry, never template prose."""
+from api_module.chat_model import create_chat_model, match_report_model
 import json
 import os
 import re
@@ -20,10 +21,8 @@ def _profile_object(raw: str, require_players: bool) -> dict:
 
 
 def generate_profile_json(messages: list, *, require_players: bool = False) -> dict:
-    from langchain_openai import ChatOpenAI
-
-    model = ChatOpenAI(
-        model=os.getenv("OPENAI_MATCH_REPORT_MODEL", os.getenv("OPENAI_REPORT_MODEL", "gpt-5.6-luna")),
+    model = create_chat_model(
+        model=match_report_model(),
         api_key=os.environ["OPENAI_API_KEY"], temperature=0.25,
         max_retries=0,
         model_kwargs={"response_format": {"type": "json_object"}},

@@ -7,6 +7,7 @@ Maç Önü Analizi as the report sections are introduced.
 
 from __future__ import annotations
 
+from api_module.chat_model import create_chat_model, match_report_model
 from report_module.penalty_xg import PENALTY_XG, penalty_xg_sample, penalty_xg_average
 from report_module.progress import emit_progress
 from report_module.terminology import FOOTBALL_TERMINOLOGY_GUIDANCE
@@ -1184,7 +1185,6 @@ def _pre_match_overview_and_plans(
     if not os.getenv("OPENAI_API_KEY"):
         return fallback, []
     try:
-        from langchain_openai import ChatOpenAI
         from .score_flow_rates import rate_evidence
         from .pre_match_findings import TACTICAL_PLAN_GUIDANCE
 
@@ -1226,8 +1226,8 @@ def _pre_match_overview_and_plans(
             "player_comparison": player_comparison_overview_evidence({"teams": usages, "player_comparison": player_comparison or {}}, teams, lang),
         }
         required = [str(row["category"]) for row in fallback]
-        response = ChatOpenAI(
-            model=os.getenv("OPENAI_MATCH_REPORT_MODEL", os.getenv("OPENAI_REPORT_MODEL", "gpt-5.6-luna")),
+        response = create_chat_model(
+            model=match_report_model(),
             api_key=os.environ["OPENAI_API_KEY"], temperature=0.2,
         ).invoke([
             ("system", "You are ScoutWise Enterprise's senior pre-match report editor. Return a JSON object with two keys. overview is an array in the exact REQUIRED_CATEGORY order, each object exactly {category, summary, sub_bullets}. tactical_plans is an array with one object {team_id, strategy} for each team. Use team_analysis.selected_findings for the tactical plans. Treat metrics marked context_only as context, never as evidence for a finding. Omit the tactical_plans entries if that evidence is empty. Write a 30-35 word insight-led summary for every section using the supplied evidence. For Pressure Index, base the summary on the recorded ten-minute windows and their match coverage where available. Treat historical patterns as watch windows, not forecasts. For Score Flow, compare conditional rates and sample sizes; winning after leading does not prove the lead was held continuously. For Team Comparison, use the raw paired recent-match metrics and distinguish opponent outputs from the team's own production. Do not describe the page, restate raw figures, use markdown, bullets, leading dashes, K1/K2, or mention unavailable information. Always name the teams instead of saying 'bir ekip', 'diğer ekip', 'bir taraf' or 'diğer taraf'. In Kadro ve Diziliş, explicitly compare both named teams' formation continuity, rotation_level, and the duration-weighted team average_rating; interpret how those three signals shape squad continuity. In Team Analysis, write one fluent comparison: name each team once and never repeat a team name back-to-back. In Player Comparison, compare the complete player pools of the named teams using the supplied anonymous role-level distributions. Never name, select or compare individual players, including the default selections. Use only player_comparison evidence for this section, not individual names or statistics from standout-player or lineup evidence. Role-level medians describe player groups, not team totals or season ranks. Respect lower-is-better errors and discipline. Explain the likely matchup implication of the shared role contributions without reciting values, and never imply selected matches include only the selected competition. Write a general comparison rather than instructions for using the selector; keep sub_bullets empty for this section. For Regional Play Distribution, use the supplied direction-adjusted historical evidence: the upcoming home team attacks left to right and the away team right to left. Name specific defensive, midfield or attacking channels and each named team's own left/right when supported. Compare where the distributions overlap or differ. Ball locations include both teams in each historical match; never infer possession ownership, playing style, defensive weakness, or guaranteed future tactics from location alone. Add zero to two concise supporting sub_bullets only where they provide a distinct insight. Turkish must use natural Turkish football language and never use 'örneklem'. In Turkish, always write '90 dakika başına' instead of 'per-90', 'per90' or 'per 90'." + FOOTBALL_TERMINOLOGY_GUIDANCE + " Tactical plan requirements: " + TACTICAL_PLAN_GUIDANCE),

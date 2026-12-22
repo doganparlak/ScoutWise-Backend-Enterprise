@@ -5,9 +5,7 @@ psycopg2-binary
 python-dotenv
 pydantic[email]
 langchain-core
-langchain-classic
 langchain-openai
-langchain-community
-supabase
+requests
 
 numpy>=1.26,<3

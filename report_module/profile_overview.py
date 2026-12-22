@@ -1,4 +1,5 @@
 """Compact overview text bound to the report's selected profile labels."""
+from api_module.chat_model import create_chat_model, match_report_model
 import json
 import os
 import re
@@ -49,8 +50,7 @@ def upgrade_profile_overview(content, lang, *, editable_sections=None):
     if not pending or not os.getenv('OPENAI_API_KEY'):
         return content
     try:
-        from langchain_openai import ChatOpenAI
-        model = ChatOpenAI(model=os.getenv('OPENAI_MATCH_REPORT_MODEL',os.getenv('OPENAI_REPORT_MODEL','gpt-5.6-luna')),
+        model = create_chat_model(model=match_report_model(),
                            api_key=os.environ['OPENAI_API_KEY'],temperature=.2,
                            model_kwargs={'response_format':{'type':'json_object'}})
         keys = [row['key'] for row in pending]

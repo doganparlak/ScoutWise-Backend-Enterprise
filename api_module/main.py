@@ -89,7 +89,7 @@ from api_module.models import (
     EnterpriseDashboardReportOut,
     EnterpriseTacticBoardIn,
     EnterpriseTacticBoardOut,
-    EnterpriseProChatIn,
+    EnterprisePlayerInspectionIn,
     EnterpriseProStrategyIn,
     EnterpriseProStrategyOut,
     EnterpriseProStrategySavedIn,
@@ -155,16 +155,14 @@ from tactic_board_module.tactic_board import create_tactic_board, get_tactic_boa
 from potential_form_module.form import reveal_player_form
 from potential_form_module.potential import reveal_player_potential
 from report_module.report import generate_report_content, with_scouting_phase_evidence
-from chatbot_module.tools_agentic import ensure_player_position_label_cache
+from player_pool_module.position_labels import ensure_player_position_label_cache
+from scoutwise_pro_module.inspection import inspect_player
 from scoutwise_pro_module.pro import (
     delete_named_strategy,
     get_strategy,
     list_strategies,
-    reset_chat_session,
     save_named_strategy,
     save_strategy,
-    send_chat,
-    user_session_token,
 )
 
 PASSWORD_RE = re.compile(r"^(?=.*[A-Za-z])(?=.*\d).{8,}$")
@@ -287,16 +285,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.middleware("http")
-async def log_pro_chat_route(request: Request, call_next):
-    if request.url.path == "/pro/chat":
-        print("[enterprise_pro_chat] event=route_hit path=/pro/chat", flush=True)
-    response = await call_next(request)
-    if request.url.path == "/pro/chat":
-        print(f"[enterprise_pro_chat] event=route_done status={response.status_code}", flush=True)
-    return response
 
 
 @app.on_event("startup")
@@ -908,32 +896,19 @@ def pro_comparison_insights(
     return get_comparison_insights(db, payload, accept_language, user_id=user_id)
 
 
-@app.post("/pro/chat")
-def pro_chat(
-    payload: EnterpriseProChatIn,
+@app.post("/pro/chat", include_in_schema=False)  # Older selected-player clients only.
+@app.post("/pro/players/inspect")
+def pro_player_inspection(
+    payload: EnterprisePlayerInspectionIn,
     user_id: str = Depends(require_auth),
     accept_language: str | None = Header(default=None),
     db: Session = Depends(get_db),
-    authorization: str | None = Header(default=None),
 ):
-    if payload.selected_player_id is None:
-        require_agreement_for_unmetered_action(authorization)
-        return send_chat(db, user_id=user_id, payload=payload, accept_language=accept_language)
     key = f"{player_usage_key([payload.selected_player_id])}:{uuid.uuid4().hex}"
     with meter_usage(db, user_id, "player_inspection", key) as usage:
-        result = send_chat(db, user_id=user_id, payload=payload, accept_language=accept_language)
+        result = inspect_player(db, payload.selected_player_id, accept_language)
         usage.consume = bool(result.get("data", {}).get("players"))
         return result
-
-
-@app.post("/pro/chat/reset")
-def pro_chat_reset(
-    session_id: str = FastAPIQuery("default"),
-    user_id: str = Depends(require_auth),
-    db: Session = Depends(get_db),
-):
-    token = user_session_token(user_id, session_id)
-    return reset_chat_session(db, token=token)
 
 
 @app.post("/admin/enterprise-auth-allowlist")

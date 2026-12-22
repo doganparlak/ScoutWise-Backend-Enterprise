@@ -154,7 +154,7 @@ def strategy_fit(db, user_id, payload, language):
     if not available:
         raise HTTPException(status_code=422, detail='Player metrics unavailable')
     evidence = {'output_language': 'Turkish' if normalize_lang(language) == 'tr' else 'English', 'strategy': strategy, 'player': metadata.get('player_name') or metadata.get('name'), 'roles': eligible_roles(metadata), 'metrics': available, 'metric_categories': metric_families(available)}
-    from chatbot_module.chatbot import CHAT_LLM
+    from scoutwise_pro_module.model import CHAT_LLM
     evidence['discovery_context'] = payload.discoveryContext.model_dump() if payload.discoveryContext else None
     try:
         output = strategy_insight_model(available)

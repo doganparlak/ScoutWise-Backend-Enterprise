@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+from api_module.chat_model import LUNA_6, create_chat_model
 from typing import Any, Dict
 import json
 import os
 
 from dotenv import load_dotenv
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
 from sqlalchemy.orm import Session
 
 from potential_form_module.prompts import player_pool_form_system_prompt
@@ -20,8 +20,8 @@ from potential_form_module.tools import (
 
 load_dotenv()
 
-CHAT_LLM = ChatOpenAI(
-    model=os.getenv("OPENAI_POTENTIAL_FORM_MODEL", "gpt-5.6-luna"),
+CHAT_LLM = create_chat_model(
+    model=os.getenv("OPENAI_POTENTIAL_FORM_MODEL", LUNA_6),
     api_key=os.environ["OPENAI_API_KEY"],
     temperature=0,
 )

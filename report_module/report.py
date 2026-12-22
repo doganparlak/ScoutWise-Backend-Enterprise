@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from api_module.chat_model import LUNA_6, create_chat_model
 from player_pool_module.utilities import player_name_pattern
 
 from report_module.scouting_evidence import sanitize_scouting_documents
@@ -19,7 +20,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
 from sqlalchemy import text
 
 from constants_module.constants import ROLE_LONG_TO_SHORT, ROLE_SHORT_TO_LONG
@@ -28,8 +28,8 @@ from report_module.utilities import _first_non_empty, _normalize_roles, _score_c
 
 load_dotenv()
 
-CHAT_LLM = ChatOpenAI(
-    model=os.getenv("OPENAI_REPORT_MODEL", "gpt-5.6-luna"),
+CHAT_LLM = create_chat_model(
+    model=os.getenv("OPENAI_SCOUT_REPORT_MODEL", LUNA_6),
     api_key=os.environ["OPENAI_API_KEY"],
     temperature=0.3,
 )

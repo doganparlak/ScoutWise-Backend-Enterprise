@@ -43,14 +43,6 @@ def _pointer(parts):
 
 
 def _evidence(value):
-    if isinstance(value, str) and '[[PAYLOAD_JSON]]' in value:
-        records = []
-        for match in re.finditer(r'\[\[PAYLOAD_JSON\]\]\s*(.*?)\s*\[\[/PAYLOAD_JSON\]\]', value, re.S):
-            try:
-                records.append(_evidence(json.loads(match.group(1))))
-            except ValueError:
-                pass
-        return {'conversation': value, 'retrieved_records': records}
     if isinstance(value, str) and value.strip().startswith(('{', '[')):
         try:
             return _evidence(json.loads(value))
@@ -257,19 +249,3 @@ def generate_grounded(llm, output_model, messages, evidence, language=None):
         final = output_model.model_validate(initial)
     object.__setattr__(final, '_analysis_evidence', metadata)
     return final
-
-
-def finish_narrative(text, evidence, llm, language='en', contract=''):
-    if not isinstance(text, str) or not text.strip():
-        return text
-    # Greetings and simple factual follow-ups do not need an editorial LLM pass.
-    if isinstance(evidence, dict) and 'memory' in evidence and not re.search(
-            r'compar|analy|why|fit|suit|strength|weakness|recommend|tactic|style|perform|evaluate',
-            str(evidence.get('question') or ''), re.I):
-        return format_narrative_numbers(text, language)
-    try:
-        result, _ = review_analysis({'text': text}, evidence, llm, language, contract=contract + '\nPreserve the original sentence count and paragraph style.')
-        return result['text']
-    except Exception as exc:
-        print(f'[analysis_quality] event=narrative_original_retained error_type={type(exc).__name__}', flush=True)
-        return format_narrative_numbers(text, language)

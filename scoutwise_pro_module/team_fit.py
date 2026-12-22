@@ -459,7 +459,7 @@ def verbalize_fit_sections(llm, result, language):
 
 
 def get_team_fit(db, payload: TeamFitIn, accept_language):
-    from chatbot_module.chatbot import CHAT_LLM
+    from scoutwise_pro_module.model import CHAT_LLM
     lang = normalize_lang(accept_language) or 'en'
     try:
         metadata = _fetch_player_metadata(db, str(payload.playerId))['content']
