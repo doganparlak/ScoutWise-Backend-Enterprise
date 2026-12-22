@@ -6,12 +6,13 @@ from sqlalchemy import text
 from report_module.rate_evidence import empty, add_sample, key as rate_key, rate_value
 from .stages import EUROPEAN_LEAGUES
 
-VERSION = 2
+VERSION = 4
 _READY = False
 _LOCK = Lock()
 
 # key -> (recorded source name, category, preferred direction).
 MIRRORS = {
+    'Opponent Offsides': ('Offsides', 'opponent_threat', 'higher'),
     'Opponent Attacks': ('Attacks', 'opponent_threat', 'lower'),
     'Opponent Dangerous Attacks': ('Dangerous Attacks', 'opponent_threat', 'lower'),
     'Opponent Big Chances Created': ('Big Chances Created', 'opponent_threat', 'lower'),
@@ -54,7 +55,18 @@ BALANCES = {
     'Shots Difference': ('Shots Total', 'shooting', 'higher'),
     'Shots On Target Difference': ('Shots On Target', 'shooting', 'higher'),
 }
-DEFINITIONS = {**MIRRORS, **RATES, **BALANCES,
+# Numerator, category, preference, denominator, numerator side, denominator side, scale.
+PAIRED_RATES = {
+    'Inside-box Shot Share (%)': ('Shots Insidebox', 'shooting', 'higher', 'Shots Total', 'own', 'own', 100),
+    'Opponent Inside-box Shot Share (%)': ('Shots Insidebox', 'opponent_threat', 'lower', 'Shots Total', 'opp', 'opp', 100),
+    'Shots Per 100 Passes': ('Shots Total', 'shooting', 'higher', 'Passes', 'own', 'own', 100),
+    'Through Balls Per 100 Passes': ('Through Balls', 'passing', 'higher', 'Passes', 'own', 'own', 100),
+    'Duels Per 100 Opponent Passes': ('Total Duels', 'defending', 'higher', 'Passes', 'own', 'opp', 100),
+    'Recovery To Loss Ratio': ('Ball Recovery', 'defending', 'higher', 'Possession Lost', 'own', 'own', 1),
+    'Opponent Long Ball Share (%)': ('Long Balls', 'opponent_profile', 'neutral', 'Passes', 'opp', 'opp', 100),
+    'Opponent Final-third Pass Share (%)': ('Passes In Final Third', 'opponent_profile', 'neutral', 'Passes', 'opp', 'opp', 100),
+}
+DEFINITIONS = {**{k: v[:3] for k, v in PAIRED_RATES.items()}, **MIRRORS, **RATES, **BALANCES,
                'Unsuccessful Crosses': ('Total Crosses', 'crosses', 'lower'),
                'Shot Share (%)': ('Shots Total', 'shooting', 'higher'),
                'Expected Goals Difference (xGD)': ('Expected Goals Difference (xGD)', 'expected', 'higher')}
@@ -100,6 +112,17 @@ def build_team_derived(rows, *, include_profile_rates=False):
             opponent = {**(other.get('metrics') or {}), **(other.get('opponent_inputs') or {})}
             state = teams.setdefault(str(tid), {'counts': {}, 'rates': empty(), 'profile_rates': {}, 'share': [0., 0., 0, False]})
             add_sample(state['rates'], opponent)
+            # Pool only matched observations, never substitute missing counts with zero.
+            sides = {'own': own, 'opp': opponent}
+            for name, (num, _, _, den, left, right, _) in PAIRED_RATES.items():
+                a = number(sides[left].get(num))
+                b = number(sides[right].get(den))
+                if a is None or b is None or a < 0 or b <= 0 or (name.endswith('(%)') and a > b):
+                    continue
+                counts = state.setdefault('paired', {}).setdefault(name, [0., 0., 0])
+                counts[0] += a
+                counts[1] += b
+                counts[2] += 1
             if include_profile_rates:
                 for name, (numerator, denominator, uses_opponent) in PROFILE_RATES.items():
                     a = number(own.get(numerator))
@@ -142,6 +165,10 @@ def build_team_derived(rows, *, include_profile_rates=False):
         metrics = {name: {'value': round(total, 4), 'perMatch': round(total / covered, 4),
                           'matchesCovered': covered, 'aggregation': 'total'}
                    for name, (total, covered) in state['counts'].items()}
+        for name, (numerator, total, covered) in state.get('paired', {}).items():
+            share = round(PAIRED_RATES[name][-1] * numerator / total, 4)
+            metrics[name] = {'value': share, 'perMatch': share, 'matchesCovered': covered,
+                             'aggregation': 'derived_rate'}
         for name, (source, _, _) in RATES.items():
             rate = state['rates']['rates'].get(rate_key(source))
             value = rate_value(source, rate)
@@ -155,7 +182,7 @@ def build_team_derived(rows, *, include_profile_rates=False):
         for name, metric in metrics.items():
             _, category, preference = DEFINITIONS[name]
             catalog[name] = {'key': name, 'label': name, 'aggregation': metric['aggregation'],
-                             'unit': '%' if metric['aggregation'] == 'derived_rate' else '',
+                             'unit': '%' if name.endswith('(%)') else '',
                              'category': category, 'preference': preference,
                              'direction': metric_sort_direction(name), 'playerAwardSupported': False}
         for name, (numerator, denominator, coverage) in state['profile_rates'].items():

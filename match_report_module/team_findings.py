@@ -13,7 +13,7 @@ from standings_module.metrics import kickoff
 from standings_module.stages import EUROPEAN_LEAGUES, stage_scope
 from standings_module.team_derived import BALANCES, MIRRORS, number as signed_number
 
-VERSION = 10
+VERSION = 11
 _LOG = logging.getLogger(__name__)
 
 
@@ -182,6 +182,23 @@ def _fixture_pair_score(pairs, goal_margin):
     return result_fit, len(topics), -repeated_metrics, sum(card[0] for card in cards)
 
 
+def _extend_findings(selected, own, opponent):
+    # Preserve the chosen topics and add only independent, supporting evidence.
+    used = {family for card in selected for family in card[5]}
+    for score, topic, side, names, evidence, families in sorted(selected, key=lambda card: -card[0]):
+        context = {'dribbling': {'Dribble Attempts'}, 'progression': {'Dangerous Attacks'}}.get(topic, set())
+        eligible = [name for name in TOPIC_METRICS[topic] - context
+                    if _family(name) not in used and name in own and name in opponent
+                    and own[name]['value'] > 0 and opponent[name]['value'] > 0
+                    and _supports(name, own[name], opponent[name], side)]
+        if len(names) == 3 and eligible:
+            extra = min(eligible, key=lambda name: (-_gap(name, own, opponent), name))
+            names = (*names, extra)
+            evidence = evidence | {extra}
+            used.add(_family(extra))
+        yield topic, side, names, evidence
+
+
 def _cards(selected, own, opponent, lang):
     locale = 0 if lang == 'tr' else 1
     return [{
@@ -190,7 +207,7 @@ def _cards(selected, own, opponent, lang):
         'metrics': [{'metric_name': name, 'team': own[name], 'opponent': opponent[name],
                      'context_only': name not in evidence}
                     for name in sorted(names, key=lambda name: (name not in evidence, -_gap(name, own, opponent), name))],
-    } for _, topic, side, names, evidence, _ in sorted(selected, key=lambda card: -card[0])]
+    } for topic, side, names, evidence in _extend_findings(selected, own, opponent)]
 
 
 def _gap(name, own, opponent):

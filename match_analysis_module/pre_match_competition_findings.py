@@ -8,7 +8,7 @@ from api_module.database import benchmark_engine
 from standings_module.metrics import normalize_fixture
 from standings_module.team_derived import build_team_derived
 
-VERSION = 1
+VERSION = 2
 _LOG = logging.getLogger(__name__)
 
 

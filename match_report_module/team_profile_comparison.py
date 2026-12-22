@@ -23,7 +23,8 @@ from .style_profile_ranks import lineup_style_ranks
 from .style_profiles import TASKS
 from .team_findings import _comparison_metrics, _family, _match_metrics
 
-DISPLAY_VERSION = 11
+DISPLAY_VERSION = 15
+FINDING_SIZES = (4, 3, 2)
 _LOG = logging.getLogger(__name__)
 _BENCHMARK_ERRORS = (SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError, KeyError)
 
@@ -126,6 +127,76 @@ def _finding_metrics(own, opponent):
     return metrics
 
 
+_RELATIVE_LABELS = {
+    'creation': ('Pozisyon üretimi', 'Chance creation'),
+    'finishing': ('Bitiricilik', 'Finishing'),
+    'passing': ('Pas oyunu', 'Passing'),
+    'progression': ('Son bölgeye erişim', 'Final-third access'),
+    'dribbling': ('Dripling', 'Dribbling'),
+    'set_pieces': ('Duran toplar', 'Set pieces'),
+    'duels': ('İkili mücadeleler', 'Duels'),
+    'recoveries': ('Top kazanımı', 'Ball recovery'),
+    'threat': ('Rakip tehdidini sınırlama', 'Limiting opposition threat'),
+    'errors': ('Hata kontrolü', 'Error control'),
+    'discipline': ('Disiplin', 'Discipline'),
+    'game_management': ('Skor yönetimi', 'Game management'),
+}
+
+
+def _relative_topics(metrics, own, opponent):
+    # Compare topics on a common scale, counting related measures only once.
+    ranks = {}
+    for name, metric in metrics.items():
+        if _preference(name) == 'neutral' or name == 'Total Crosses':
+            continue
+        rank = next((g.get('percentile') for g in metric.get('competitionMatches', [])), None)
+        if rank is not None:
+            ranks[name] = rank
+        elif not metric.get('competitionMatches'):
+            a, b = own[name]['value'], opponent[name]['value']
+            sign = -1 if _preference(name) == 'lower' else 1
+            ranks[name] = 50 + 50 * sign * (a - b) / max(abs(a) + abs(b), 2)
+    topics = []
+    for topic, pool in TOPIC_METRICS.items():
+        families = {}
+        for name in sorted(pool & ranks.keys()):
+            families.setdefault(_family(name), []).append(name)
+        if len(families) < 2:
+            continue
+        means = [sum(ranks[n] for n in names) / len(names) for names in families.values()]
+        score = sum(means) / len(means)
+        representatives = [min(names, key=lambda n: (abs(ranks[n] - mean), ' Per 100 ' not in n))
+                           for names, mean in zip(families.values(), means)]
+        topics.append((score, topic, sorted(representatives, key=ranks.get)))
+    return sorted(topics)
+
+
+def _fill_relative(cards, metrics, own, opponent, locale):
+    used = {row['findingId'] for rows in cards.values() for row in rows}
+    topics = _relative_topics(metrics, own, opponent)
+    for side, rows in cards.items():
+        strong = side == 'strength'
+        for score, topic, names in (reversed(topics) if strong else topics):
+            if len(rows) == 2:
+                break
+            if topic in used or score == (topics[0][0] if strong else topics[-1][0]):
+                continue
+            used.add(topic)
+            if strong:
+                label = ('Göreceli güçlü yön', 'Relative strength')
+                description = ('Bu göstergeler takımın diğer alanlarına göre daha iyi sıralanıyor.',
+                               'These measures rank higher than other areas of this team’s performance.')
+            else:
+                label = ('Gelişim alanı', 'Area for development') if score >= 50 else ('Göreceli zayıf yön', 'Relative weakness')
+                description = ('Bu alan takımın kendi performansında geride kalıyor. Rakiplerin gerisinde olduğu anlamına gelmez.',
+                               'This area ranks lower within the team’s performance. It may still compare well with opponents.')
+            rows.append({'findingId': topic, 'findingSide': side, 'relative': True,
+                         'title': _RELATIVE_LABELS[topic][locale] + ' · ' + label[locale],
+                         'description': description[locale],
+                         'metrics': [metrics[n] for n in (names[-FINDING_SIZES[0]:] if strong else names[:FINDING_SIZES[0]])],
+                         'analysis': []})
+
+
 def _finding_options(own, opponent, lang, metrics):
     groups = {'strength': [], 'weakness': []}
     locale = 0 if lang == 'tr' else 1
@@ -153,7 +224,7 @@ def _finding_options(own, opponent, lang, metrics):
                     evidence.append((name, {**metric, 'detail': 'context'}, 0, False))
             evidence.sort(key=lambda row: (-row[2], row[0]))
             options = []
-            for size in (3, 2):
+            for size in FINDING_SIZES:
                 for selected in combinations(evidence, size):
                     names = {row[0] for row in selected if row[3]}
                     if not names or len(names) < size - 1:
@@ -164,21 +235,16 @@ def _finding_options(own, opponent, lang, metrics):
                         continue
                     families = {_family(name) for name in selected_names}
                     anchored = topic not in TOPIC_ANCHORS or bool(TOPIC_ANCHORS[topic] & names)
-                    # Conversion per shot and per shot on target answer distinct
-                    # questions, but share a goal numerator. Use the pair only
-                    # if both support the label and stronger evidence is scarce.
-                    conversion_pair = names == selected_names == {
-                        'Goal Conversion (%)', 'On Target Goal Conversion (%)'}
-                    if (len(families) != size and not conversion_pair) or (not anchored and len(names) < 2):
+                    if len(families) != size or (not anchored and len(names) < 2):
                         continue
-                    score = sum(row[2] for row in selected) / size + .05 * (size == 3)
-                    options.append((score - .25 * (not anchored) - .25 * conversion_pair - .35 * (len(names) == 1), families, {
+                    score = sum(row[2] for row in selected) / size
+                    options.append((score - .25 * (not anchored) - .35 * (len(names) == 1), families, {
                         'findingId': topic, 'findingSide': side, 'title': CATALOG[topic][side][locale],
                         'description': CATALOG[topic]['description'][locale],
                         'metrics': [row[1] for row in selected], 'analysis': [],
                     }))
             options.sort(key=lambda row: -row[0])
-            for size in (3, 2):
+            for size in FINDING_SIZES:
                 groups[side].extend([option for option in options if len(option[2]['metrics']) == size][:4])
     pairs = []
     for side in ('strength', 'weakness'):
@@ -190,16 +256,18 @@ def _finding_options(own, opponent, lang, metrics):
         cards = (*pair[0], *pair[1])
         distinct = len({entry[2]['findingId'] for entry in cards})
         metrics = set().union(*(entry[1] for entry in cards))
-        return (distinct, sum(len(entry[2]['metrics']) == 3 for entry in cards),
+        return (distinct, sum(len(entry[2]['metrics']) for entry in cards),
                 -(sum(len(entry[1]) for entry in cards) - len(metrics)), sum(entry[0] for entry in cards))
 
     compatible = (pair for pair in product(*pairs)
                   if not {item[2]['findingId'] for item in pair[0]} & {item[2]['findingId'] for item in pair[1]})
     strengths, weaknesses = max(compatible, key=selection_score)
-    # With scarce evidence, never show the same topic with opposing labels.
-    strong_ids = {item[2]['findingId'] for item in strengths}
-    return ({'themes': [item[2] for item in strengths], 'catalogVersion': CATALOG_VERSION, 'displayVersion': DISPLAY_VERSION},
-            {'themes': [item[2] for item in weaknesses if item[2]['findingId'] not in strong_ids], 'catalogVersion': CATALOG_VERSION, 'displayVersion': DISPLAY_VERSION})
+    cards = {'strength': [item[2] for item in strengths],
+             'weakness': [item[2] for item in weaknesses]}
+    if any(len(rows) < 2 for rows in cards.values()):
+        _fill_relative(cards, metrics, own, opponent, locale)
+    return tuple({'themes': rows, 'catalogVersion': CATALOG_VERSION, 'displayVersion': DISPLAY_VERSION}
+                 for rows in cards.values())
 
 
 def _match_values(raw):

@@ -76,7 +76,7 @@ def _eligible_metrics(left, right, side):
     for topic, pool in TOPIC_METRICS.items():
         available = pool & left.keys() & right.keys()
         supporting = {name for name in available if _supports(name, left[name], right[name], side)}
-        if (len(available) >= 3 and len(supporting) >= 2
+        if (len(supporting) >= 2
                 and (topic not in TOPIC_ANCHORS or TOPIC_ANCHORS[topic].intersection(supporting))):
             eligible[topic] = {'supporting': sorted(supporting), 'context': sorted(available - supporting)}
     return eligible
@@ -145,7 +145,7 @@ def _bind_findings(draft, samples, lang, allowed_metrics):
         names = row.get('metrics')
         if (topic not in CATALOG or topic in used_topics[team_id] or len(cards) == 2
                 or not isinstance(names, list) or not all(isinstance(name, str) for name in names)
-                or len(set(names)) != 3 or len(names) != 3
+                or not 2 <= len(names) <= 4 or len(set(names)) != len(names)
                 or not all(name in sample['metrics'] and name in opponent['metrics'] for name in names)):
             continue
         metrics = [{'metric_name': name, 'team': sample['metrics'][name],
@@ -154,7 +154,7 @@ def _bind_findings(draft, samples, lang, allowed_metrics):
         if not eligible:
             continue
         supporting = set(names).intersection(eligible['supporting'])
-        if (len(supporting) < 2 or not set(names).issubset(eligible['supporting'] + eligible['context'])
+        if (len(supporting) < max(2, len(names) - 1) or not set(names).issubset(eligible['supporting'] + eligible['context'])
                 or (topic in TOPIC_ANCHORS and not TOPIC_ANCHORS[topic].intersection(supporting))):
             continue
         metrics.sort(key=lambda metric: metric['metric_name'] not in supporting)
@@ -220,7 +220,7 @@ def build_pre_match_findings(usages, lang, teams=(), previous=None):
         if 'percentile' in left[name] and 'percentile' in right[name]
         and (left[name]['value'] != right[name]['value'] or left[name]['percentile'] != right[name]['percentile'])
     }
-    if len(shared) < 3:
+    if len(shared) < 2:
         return {}
     for sample in samples:
         sample['metrics'] = {name: sample['metrics'][name] for name in sorted(shared)}
@@ -248,8 +248,8 @@ def build_pre_match_findings(usages, lang, teams=(), previous=None):
     }
     messages = [
         ('system', """You are ScoutWise Enterprise's pre-match football analyst. Return JSON with a themes array.
-Choose TWO strengths and TWO weaknesses for EACH team, using the catalog topic keys. Each theme has team_id, side (strength or weakness), topic, and metrics (exactly THREE distinct supplied metric names). Do not return prose. Treat the task as complete only when all eight themes are supplied, if data supports them.
-Choose topics and metrics only from allowed_metrics for the specific team and side. Choose at least two names from supporting. Use a third supporting metric when relevant, or one name from context when it clarifies the other two. Context is never evidence for the heading. Season percentiles provide context and cannot reverse the direction. Use complementary measures and prioritize direct outcome or efficiency evidence over volume. Do not use a topic more than once per team."""),
+Choose TWO strengths and TWO weaknesses for EACH team, using the catalog topic keys. Each theme has team_id, side (strength or weakness), topic, and metrics (two to four distinct supplied metric names). Do not return prose. Treat the task as complete only when all eight themes are supplied, if data supports them.
+Choose topics and metrics only from allowed_metrics for the specific team and side. Choose at least two names from supporting. Add a third or fourth metric only for complementary evidence. Include at most one context metric when it clarifies the evidence. Context is never evidence for the heading. Season percentiles provide context and cannot reverse the direction. Use complementary measures and prioritize direct outcome or efficiency evidence over volume. Do not use a topic more than once per team."""),
         ('human', json.dumps(context, ensure_ascii=False)),
     ]
     accepted = _finding_drafts(previous or {})
@@ -272,7 +272,7 @@ Choose topics and metrics only from allowed_metrics for the specific team and si
         }
         followup = (
             'Return additions only for missing_slots. Preserve all existing findings and use a distinct topic. '
-            'Only use allowed_metrics for each missing team and side. Select two supporting metrics and at most one context metric. '
+            'Only use allowed_metrics for each missing team and side. Select two to four metrics, at least two supporting and at most one context. '
         )
         try:
             draft = generate_profile_json([*messages, ('human', followup + json.dumps(task))])
@@ -322,8 +322,8 @@ Choose topics and metrics only from allowed_metrics for the specific team and si
                             gap = abs(own - other) / max(abs(own), abs(other), 1e-9)
                             return name not in anchors, -gap, name
 
-                        names = sorted(supporting, key=relevance)[:3]
-                        if len(names) == 2:
+                        names = sorted(supporting, key=relevance)[:4]
+                        if len(names) == 2 and pool['context']:
                             context_names = pool['context']
                             preferred = 'Total Crosses' if topic == 'progression' and all('Crosses' in name for name in names) else None
                             names.append(min(context_names, key=lambda name: (name != preferred, *relevance(name))))
