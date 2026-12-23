@@ -298,6 +298,7 @@ def ensure_enterprise_sessions_table() -> None:
                   id BIGSERIAL PRIMARY KEY,
                   email TEXT NOT NULL UNIQUE,
                   is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                  access_type TEXT NOT NULL DEFAULT 'agreement' CHECK (access_type IN ('agreement', 'individual')),
                   note TEXT,
                   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -911,6 +912,8 @@ def pro_player_inspection(
         return result
 
 
+# The typed Web client must fail closed on older servers that ignore accessType.
+@app.post("/admin/enterprise-auth-allowlist/invite")
 @app.post("/admin/enterprise-auth-allowlist")
 def add_enterprise_auth_allowlist_email(
     payload: EnterpriseAllowlistEmailIn,
@@ -920,23 +923,38 @@ def add_enterprise_auth_allowlist_email(
 ):
     require_enterprise_admin(db, user_id, accept_language)
     email = payload.email.strip().lower()
-    note = payload.note or "Added from enterprise portal admin"
-    row = db.execute(
-        text(
-            """
-            INSERT INTO enterprise_auth_allowlist (email, is_active, note)
-            VALUES (:email, TRUE, :note)
-            ON CONFLICT (email) DO UPDATE
-            SET is_active = TRUE,
-                note = EXCLUDED.note,
-                updated_at = NOW()
-            RETURNING id, email, is_active, note, created_at, updated_at
-            """
-        ),
-        {"email": email, "note": note},
-    ).mappings().first()
+    lock_enterprise_signup_email(db, email)
+    if not db.execute(text("""
+        SELECT EXISTS (SELECT 1 FROM pg_attribute
+                       WHERE attrelid = 'public.enterprise_auth_allowlist'::regclass
+                         AND attname = 'access_type' AND NOT attisdropped)
+    """)).scalar_one():
+        raise HTTPException(503, "Davet sistemi güncelleniyor. / Invitation service is being upgraded.")
+    existing = db.execute(text("""
+        SELECT access_type, is_active FROM public.enterprise_auth_allowlist
+        WHERE lower(email) = :email FOR UPDATE
+    """), {"email": email}).mappings().one_or_none()
+    verified = db.execute(text("""
+        SELECT EXISTS (SELECT 1 FROM public.enterprise_users
+                       WHERE lower(email) = :email AND is_email_verified)
+    """), {"email": email}).scalar_one()
+    # Re-invites preserve access, including requests from older clients.
+    current = existing["access_type"] if existing else None
+    if verified and (not existing or not existing["is_active"]):
+        current = "individual"
+    requested = payload.accessType or current or "agreement"
+    if current and requested != current and (verified or requested == "agreement"):
+        raise HTTPException(409, "Davetle erişim türü değiştirilemez. / Cannot change this access type by invitation.")
+    row = db.execute(text("""
+        INSERT INTO public.enterprise_auth_allowlist AS invite (email, is_active, note, access_type)
+        VALUES (:email, TRUE, COALESCE(:note, 'Added from enterprise portal admin'), :access)
+        ON CONFLICT (lower(email)) DO UPDATE
+        SET is_active = TRUE, note = COALESCE(:note, invite.note),
+            access_type = EXCLUDED.access_type, updated_at = NOW()
+        RETURNING email, is_active, access_type
+    """), {"email": email, "note": payload.note, "access": requested}).mappings().one()
     db.commit()
-    return {"ok": True, "email": row["email"], "isActive": row["is_active"]}
+    return {"ok": True, "email": row["email"], "isActive": row["is_active"], "accessType": row["access_type"]}
 
 
 @app.post("/auth/signup")
@@ -1074,7 +1092,9 @@ def verify_signup_code(
         ),
         {"id": user_id},
     ).scalar_one_or_none() is not None
-    if usage_ledger_available(db):
+    if first_verification and enterprise_account_access(db, user_id) == "individual":
+        if not usage_ledger_available(db):
+            raise HTTPException(503, "Analiz hakları geçici olarak kullanılamıyor. / Analysis uses unavailable.")
         grant_enterprise_welcome_usage(db, user_id)
     db.commit()
 

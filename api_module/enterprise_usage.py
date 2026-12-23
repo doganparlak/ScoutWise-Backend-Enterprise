@@ -28,15 +28,20 @@ def usage_ledger_available(db: Session) -> bool:
     ).scalar_one())
 
 
+# Legacy invites have no access_type until the migration runs.
+AGREEMENT_PERMISSION = """permission.is_active
+    AND COALESCE(to_jsonb(permission)->>'access_type', 'agreement') = 'agreement'"""
+
+
 def enterprise_account_access(db: Session, user_id: str) -> str:
     is_agreement = db.execute(
-        text("""
+        text(f"""
             SELECT EXISTS (
                 SELECT 1
                 FROM public.enterprise_users AS account
                 JOIN public.enterprise_auth_allowlist AS permission
                     ON lower(permission.email) = lower(account.email)
-                WHERE account.id = :user_id AND permission.is_active
+                WHERE account.id = :user_id AND {AGREEMENT_PERMISSION}
             )
         """),
         {"user_id": user_id},
@@ -46,16 +51,16 @@ def enterprise_account_access(db: Session, user_id: str) -> str:
 
 def grant_enterprise_welcome_usage(db: Session, user_id: str) -> None:
     db.execute(
-        text("""
+        text(f"""
             INSERT INTO public.enterprise_usage_grants (user_id, source, quantity)
-            SELECT account.id, 'welcome', 3
+            SELECT account.id, 'welcome', 5
             FROM public.enterprise_users AS account
             WHERE account.id = :user_id AND account.is_email_verified
               AND NOT EXISTS (
                   SELECT 1
                   FROM public.enterprise_auth_allowlist AS permission
                   WHERE lower(permission.email) = lower(account.email)
-                    AND permission.is_active
+                    AND {AGREEMENT_PERMISSION}
               )
             ON CONFLICT (user_id) WHERE source = 'welcome' DO NOTHING
         """),

@@ -130,13 +130,15 @@ def get_bearer_token(authorization: Optional[str]) -> str:
 
 
 def _enterprise_session(authorization: Optional[str]) -> dict:
+    from api_module.enterprise_usage import AGREEMENT_PERMISSION
+
     token = get_bearer_token(authorization)
     with SessionLocal() as db:
         row = db.execute(
-            text("""
+            text(f"""
                 SELECT session.user_id, EXISTS (
                     SELECT 1 FROM public.enterprise_auth_allowlist AS permission
-                    WHERE lower(permission.email) = lower(account.email) AND permission.is_active
+                    WHERE lower(permission.email) = lower(account.email) AND {AGREEMENT_PERMISSION}
                 ) AS agreement
                 FROM public.enterprise_sessions AS session
                 JOIN public.enterprise_users AS account ON account.id = session.user_id
