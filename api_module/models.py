@@ -31,6 +31,7 @@ class PasswordResetRequestIn(BaseModel):
 
 
 class EnterpriseAllowlistEmailIn(BaseModel):
+    welcomeUses: Optional[int] = Field(default=None, strict=True, ge=1, le=2147483647)
     accessType: Optional[Literal["agreement", "individual"]] = None
     email: EmailStr
     note: Optional[str] = None

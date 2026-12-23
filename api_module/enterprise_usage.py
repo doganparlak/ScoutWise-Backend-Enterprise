@@ -49,23 +49,21 @@ def enterprise_account_access(db: Session, user_id: str) -> str:
     return "agreement" if is_agreement else "individual"
 
 
-def grant_enterprise_welcome_usage(db: Session, user_id: str) -> None:
-    db.execute(
-        text(f"""
+def grant_enterprise_welcome_usage(db: Session, user_id: str) -> int | None:
+    return db.execute(
+        text("""
             INSERT INTO public.enterprise_usage_grants (user_id, source, quantity)
-            SELECT account.id, 'welcome', 5
+            SELECT account.id, 'welcome', COALESCE((to_jsonb(permission)->>'welcome_uses')::integer, 5)
             FROM public.enterprise_users AS account
+            LEFT JOIN public.enterprise_auth_allowlist AS permission
+              ON lower(permission.email) = lower(account.email) AND permission.is_active
             WHERE account.id = :user_id AND account.is_email_verified
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM public.enterprise_auth_allowlist AS permission
-                  WHERE lower(permission.email) = lower(account.email)
-                    AND {AGREEMENT_PERMISSION}
-              )
+              AND COALESCE(permission.access_type, 'individual') = 'individual'
             ON CONFLICT (user_id) WHERE source = 'welcome' DO NOTHING
+            RETURNING quantity
         """),
         {"user_id": user_id},
-    )
+    ).scalar_one_or_none()
 
 
 def usage_metering_available(db: Session) -> bool:

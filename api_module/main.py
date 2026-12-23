@@ -299,6 +299,7 @@ def ensure_enterprise_sessions_table() -> None:
                   email TEXT NOT NULL UNIQUE,
                   is_active BOOLEAN NOT NULL DEFAULT TRUE,
                   access_type TEXT NOT NULL DEFAULT 'agreement' CHECK (access_type IN ('agreement', 'individual')),
+                  welcome_uses INTEGER CHECK (welcome_uses IS NULL OR (access_type = 'individual' AND welcome_uses > 0)),
                   note TEXT,
                   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -923,15 +924,17 @@ def add_enterprise_auth_allowlist_email(
 ):
     require_enterprise_admin(db, user_id, accept_language)
     email = payload.email.strip().lower()
+    if payload.welcomeUses is not None and payload.accessType != "individual":
+        raise HTTPException(422, "Başlangıç hakkı yalnızca bireysel davetler içindir. / Individual invitations only.")
     lock_enterprise_signup_email(db, email)
     if not db.execute(text("""
         SELECT EXISTS (SELECT 1 FROM pg_attribute
                        WHERE attrelid = 'public.enterprise_auth_allowlist'::regclass
-                         AND attname = 'access_type' AND NOT attisdropped)
+                         AND attname = 'welcome_uses' AND NOT attisdropped)
     """)).scalar_one():
         raise HTTPException(503, "Davet sistemi güncelleniyor. / Invitation service is being upgraded.")
     existing = db.execute(text("""
-        SELECT access_type, is_active FROM public.enterprise_auth_allowlist
+        SELECT access_type, is_active, welcome_uses FROM public.enterprise_auth_allowlist
         WHERE lower(email) = :email FOR UPDATE
     """), {"email": email}).mappings().one_or_none()
     verified = db.execute(text("""
@@ -945,16 +948,23 @@ def add_enterprise_auth_allowlist_email(
     requested = payload.accessType or current or "agreement"
     if current and requested != current and (verified or requested == "agreement"):
         raise HTTPException(409, "Davetle erişim türü değiştirilemez. / Cannot change this access type by invitation.")
+    # Keep omitted amounts on legacy re-invites. Never modify an existing account's allocation.
+    uses = existing["welcome_uses"] if existing and requested == "individual" else None
+    if not verified and payload.welcomeUses is not None:
+        uses = payload.welcomeUses
     row = db.execute(text("""
-        INSERT INTO public.enterprise_auth_allowlist AS invite (email, is_active, note, access_type)
-        VALUES (:email, TRUE, COALESCE(:note, 'Added from enterprise portal admin'), :access)
+        INSERT INTO public.enterprise_auth_allowlist AS invite (email, is_active, note, access_type, welcome_uses)
+        VALUES (:email, TRUE, COALESCE(:note, 'Added from enterprise portal admin'), :access, :uses)
         ON CONFLICT (lower(email)) DO UPDATE
         SET is_active = TRUE, note = COALESCE(:note, invite.note),
-            access_type = EXCLUDED.access_type, updated_at = NOW()
+            access_type = EXCLUDED.access_type, welcome_uses = EXCLUDED.welcome_uses, updated_at = NOW()
         RETURNING email, is_active, access_type
-    """), {"email": email, "note": payload.note, "access": requested}).mappings().one()
+    """), {"email": email, "note": payload.note, "access": requested, "uses": uses}).mappings().one()
     db.commit()
-    return {"ok": True, "email": row["email"], "isActive": row["is_active"], "accessType": row["access_type"]}
+    return {
+        "ok": True, "email": row["email"], "isActive": row["is_active"], "accessType": row["access_type"],
+        "welcomeUses": (uses or 5) if requested == "individual" and not verified else None,
+    }
 
 
 @app.post("/auth/signup")
@@ -1092,10 +1102,11 @@ def verify_signup_code(
         ),
         {"id": user_id},
     ).scalar_one_or_none() is not None
+    welcome_uses = None
     if first_verification and enterprise_account_access(db, user_id) == "individual":
         if not usage_ledger_available(db):
             raise HTTPException(503, "Analiz hakları geçici olarak kullanılamıyor. / Analysis uses unavailable.")
-        grant_enterprise_welcome_usage(db, user_id)
+        welcome_uses = grant_enterprise_welcome_usage(db, user_id)
     db.commit()
 
     row = db.execute(
@@ -1124,7 +1135,8 @@ def verify_signup_code(
         background_tasks.add_task(
             send_enterprise_welcome_email, row["email"], row["ui_language"] or accept_language
         )
-    return {"token": token, "user": {**user_row_to_dict(row), **enterprise_usage_snapshot(db, user_id)}}
+    return {"token": token, "welcomeUses": welcome_uses,
+            "user": {**user_row_to_dict(row), **enterprise_usage_snapshot(db, user_id)}}
 
 
 
