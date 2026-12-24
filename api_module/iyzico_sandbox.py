@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from api_module.order_storage import order_table
 from api_module.database import get_db
 from api_module.enterprise_usage import enterprise_account_access
 from api_module.utilities import require_auth
@@ -63,11 +64,14 @@ def sandbox_settings() -> SandboxSettings | None:
 
 
 def ready_settings(db: Session, *, for_new_order: bool = False) -> SandboxSettings | None:
+    # Keep existing checkout callbacks, order lookups and refunds available.
+    if for_new_order and os.getenv("ENTERPRISE_ALLOW_NEW_SANDBOX_ORDERS") != "true":
+        return None
     settings = sandbox_settings()
-    if settings and db.execute(text("""
+    if settings and db.execute(text(f"""
         SELECT EXISTS (
             SELECT 1 FROM pg_catalog.pg_attribute
-            WHERE attrelid = to_regclass('public.enterprise_iyzico_sandbox_orders')
+            WHERE attrelid = to_regclass('{order_table(db)}')
               AND attname = :column AND NOT attisdropped
         )
     """), {"column": "package_checkout" if for_new_order else "checkout_token"}).scalar_one():
@@ -229,8 +233,8 @@ def initialize_checkout(
         safe_code = code if isinstance(code, str) and code.isascii() and code.isalnum() and len(code) <= 24 else None
         logger.warning("iyzico sandbox checkout initialization rejected order=%s code=%s", order_id, safe_code)
         raise HTTPException(502, "iyzico Sandbox could not open the hosted payment page.")
-    db.execute(text("""
-        INSERT INTO public.enterprise_iyzico_sandbox_orders
+    db.execute(text(f"""
+        INSERT INTO {order_table(db)}
           (id, user_id, checkout_token, country, currency, amount_minor, quantity, locale, package_checkout)
         VALUES (:id, :uid, :token, :country, :currency, :amount, :quantity, :locale, TRUE)
     """), {"id": order_id, "uid": user_id, "token": token, "country": order.country,
@@ -278,16 +282,16 @@ def verify_checkout(db: Session, settings: SandboxSettings, order: dict, *, noti
         return order
 
     # A verified success notification can supersede a failure from an earlier attempt.
-    updated = db.execute(text("""
-        UPDATE public.enterprise_iyzico_sandbox_orders
+    updated = db.execute(text(f"""
+        UPDATE {order_table(db)}
         SET state = :state, payment_id = :payment, verified_at = now()
         WHERE id = :id AND (state = 'pending' OR (state = 'failure' AND :replace_failure))
         RETURNING *
     """), {"id": order["id"], "state": new_state, "payment": payment_id,
             "replace_failure": new_state == "success" and notified_payment_id is not None}).mappings().one_or_none()
     if updated is None:
-        updated = db.execute(text("""
-            SELECT * FROM public.enterprise_iyzico_sandbox_orders WHERE id = :id
+        updated = db.execute(text(f"""
+            SELECT * FROM {order_table(db)} WHERE id = :id
         """), {"id": order["id"]}).mappings().one()
     db.commit()
     return dict(updated)
@@ -299,8 +303,8 @@ def sandbox_grants_enabled(db: Session) -> bool:
 
 
 def grant_sandbox_purchase(db: Session, order_id: UUID) -> None:
-    order = db.execute(text("""
-        SELECT * FROM public.enterprise_iyzico_sandbox_orders WHERE id = :id FOR UPDATE
+    order = db.execute(text(f"""
+        SELECT * FROM {order_table(db)} WHERE id = :id FOR UPDATE
     """), {"id": order_id}).mappings().one()
     if order["credited_uses"] is None and order.get("refunded_at") is None:
         credited_uses = db.execute(text("""
@@ -309,8 +313,8 @@ def grant_sandbox_purchase(db: Session, order_id: UUID) -> None:
         """), {"uid": order["user_id"], "payment": f"iyzico-sandbox:{order['payment_id']}",
                 "quantity": order["quantity"], "amount": order["amount_minor"],
                 "currency": order["currency"], "order_id": order_id}).scalar_one()
-        db.execute(text("""
-            UPDATE public.enterprise_iyzico_sandbox_orders SET credited_uses = :uses WHERE id = :id
+        db.execute(text(f"""
+            UPDATE {order_table(db)} SET credited_uses = :uses WHERE id = :id
         """), {"id": order_id, "uses": credited_uses})
     db.commit()
 
@@ -334,8 +338,8 @@ def checkout_webhook(
         order_id = UUID(data.paymentConversationId)
     except ValueError as exc:
         raise HTTPException(400, "Invalid order reference.") from exc
-    order = db.execute(text("""
-        SELECT * FROM public.enterprise_iyzico_sandbox_orders WHERE id = :id AND checkout_token = :token
+    order = db.execute(text(f"""
+        SELECT * FROM {order_table(db)} WHERE id = :id AND checkout_token = :token
     """), {"id": order_id, "token": data.token}).mappings().one_or_none()
     if order is None:
         raise HTTPException(404, "Checkout session not found.")
@@ -355,8 +359,8 @@ def checkout_webhook(
 @router.post("/callback")
 def checkout_callback(data: CheckoutCallback, db: Session = Depends(get_db)):
     settings = require_ready(db)
-    order = db.execute(text("""
-        SELECT * FROM public.enterprise_iyzico_sandbox_orders WHERE checkout_token = :token
+    order = db.execute(text(f"""
+        SELECT * FROM {order_table(db)} WHERE checkout_token = :token
     """), {"token": data.token}).mappings().one_or_none()
     if order is None:
         raise HTTPException(404, "Checkout session not found.")
@@ -374,8 +378,8 @@ def checkout_result(
     order_id: UUID, user_id: str = Depends(require_auth), db: Session = Depends(get_db)
 ):
     settings = require_ready(db)
-    order = db.execute(text("""
-        SELECT * FROM public.enterprise_iyzico_sandbox_orders WHERE id = :id AND user_id = :uid
+    order = db.execute(text(f"""
+        SELECT * FROM {order_table(db)} WHERE id = :id AND user_id = :uid
     """), {"id": order_id, "uid": user_id}).mappings().one_or_none()
     if order is None:
         raise HTTPException(404, "Checkout session not found.")

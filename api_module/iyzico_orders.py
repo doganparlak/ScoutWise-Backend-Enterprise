@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from api_module.order_storage import order_table
 from api_module.database import get_db
 from api_module.enterprise_usage import is_enterprise_admin
 from api_module.iyzico_refunds import order_usage, reconcile_refund, refund_order
@@ -23,7 +24,7 @@ def require_payment_admin(user_id: str = Depends(require_auth), db: Session = De
 
 
 def sandbox_orders_available(db: Session) -> bool:
-    return bool(db.execute(text("SELECT to_regclass('public.enterprise_iyzico_sandbox_orders') IS NOT NULL")).scalar_one())
+    return bool(db.execute(text(f"SELECT to_regclass('{order_table(db)}') IS NOT NULL")).scalar_one())
 
 
 def list_orders(db: Session, page: int, *, user_id: str | None = None) -> dict:
@@ -31,7 +32,7 @@ def list_orders(db: Session, page: int, *, user_id: str | None = None) -> dict:
         return {"orders": [], "hasMore": False}
     where = "WHERE checkout.user_id = :uid" if user_id else ""
     orders = db.execute(text(f"""
-        SELECT checkout.*, account.email FROM public.enterprise_iyzico_sandbox_orders AS checkout
+        SELECT checkout.*, account.email FROM {order_table(db)} AS checkout
         JOIN public.enterprise_users AS account ON account.id = checkout.user_id
         {where}
         ORDER BY checkout.created_at DESC, checkout.id DESC
