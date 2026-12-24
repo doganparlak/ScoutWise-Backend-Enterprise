@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
+from api_module.order_storage import order_table
 from api_module.database import SessionLocal
 from api_module.iyzico_sandbox import iyzico_call, iyzico_money, require_ready, sandbox_grants_enabled
 
@@ -17,22 +18,24 @@ REPORTING_DETAILS = "/v2/reporting/payment/details"
 
 
 def refund_order(db: Session, order_id: UUID) -> dict:
-    order = db.execute(text("""
+    order = db.execute(text(f"""
         SELECT checkout.*, grant_row.id AS grant_id,
                COALESCE(purchase.quantity + purchase.bonus_quantity, 0) AS granted,
                COALESCE(grant_row.quantity, 0) AS usable_quantity,
-               COUNT(event.id) FILTER (WHERE event.reserved_until IS NULL) AS used,
-               COUNT(event.id) FILTER (WHERE event.reserved_until > now()) AS in_progress
-        FROM public.enterprise_iyzico_sandbox_orders AS checkout
+               usage.used, usage.in_progress
+        FROM {order_table(db)} AS checkout
         LEFT JOIN public.enterprise_usage_purchases AS purchase
           ON purchase.payment_id = 'iyzico-sandbox:' || checkout.payment_id
          AND purchase.user_id = checkout.user_id
         LEFT JOIN public.enterprise_usage_grants AS grant_row
           ON grant_row.id = purchase.grant_id AND grant_row.user_id = purchase.user_id
-        LEFT JOIN public.enterprise_usage_events AS event
-          ON event.grant_id = grant_row.id AND event.user_id = grant_row.user_id
+        LEFT JOIN LATERAL (
+            SELECT COUNT(*) FILTER (WHERE event.reserved_until IS NULL) AS used,
+                   COUNT(*) FILTER (WHERE event.reserved_until > now()) AS in_progress
+            FROM public.enterprise_usage_events AS event
+            WHERE event.grant_id = grant_row.id AND event.user_id = grant_row.user_id
+        ) AS usage ON TRUE
         WHERE checkout.id = :id
-        GROUP BY checkout.id, purchase.payment_id, grant_row.id
     """), {"id": order_id}).mappings().one_or_none()
     if order is None:
         raise HTTPException(404, "Checkout order not found.")
@@ -117,7 +120,7 @@ def reconcile_refund(
         raise HTTPException(409, "The supplied amount did not match an iyzico partial refund.")
 
     # Follow checkout fulfillment's lock order and serialize with usage reservations.
-    db.execute(text("SELECT id FROM public.enterprise_iyzico_sandbox_orders WHERE id = :id FOR UPDATE"),
+    db.execute(text(f"SELECT id FROM {order_table(db)} WHERE id = :id FOR UPDATE"),
                {"id": order_id}).scalar_one()
     db.execute(text("SELECT id FROM public.enterprise_users WHERE id = :uid FOR UPDATE"),
                {"uid": order["user_id"]}).scalar_one()
@@ -137,14 +140,14 @@ def reconcile_refund(
                 UPDATE public.enterprise_usage_grants SET expires_at = LEAST(expires_at, clock_timestamp())
                 WHERE id = :grant_id AND user_id = :uid
             """), {"grant_id": order["grant_id"], "uid": order["user_id"]})
-        db.execute(text("""
-            UPDATE public.enterprise_iyzico_sandbox_orders
+        db.execute(text(f"""
+            UPDATE {order_table(db)}
             SET refunded_at = clock_timestamp(), revoked_uses = :revoked, refunded_amount_minor = :amount
             WHERE id = :id
         """), {"id": order_id, "revoked": revoked + remaining, "amount": amount_minor})
     else:
-        db.execute(text("""
-            UPDATE public.enterprise_iyzico_sandbox_orders
+        db.execute(text(f"""
+            UPDATE {order_table(db)}
             SET refunded_amount_minor = :amount
             WHERE id = :id AND (refunded_at IS NULL OR :full)
               AND (refunded_amount_minor IS NULL OR refunded_amount_minor < :amount)
@@ -154,8 +157,8 @@ def reconcile_refund(
             UPDATE public.enterprise_usage_grants SET quantity = quantity - :change
             WHERE id = :grant_id AND user_id = :uid
         """), {"grant_id": order["grant_id"], "uid": order["user_id"], "change": change})
-        db.execute(text("""
-            UPDATE public.enterprise_iyzico_sandbox_orders SET revoked_uses = :revoked WHERE id = :id
+        db.execute(text(f"""
+            UPDATE {order_table(db)} SET revoked_uses = :revoked WHERE id = :id
         """), {"id": order_id, "revoked": partial_revoked_uses})
     order = refund_order(db, order_id)
     db.commit()
