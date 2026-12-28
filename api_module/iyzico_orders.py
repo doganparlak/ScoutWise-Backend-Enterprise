@@ -32,7 +32,9 @@ def list_orders(db: Session, page: int, *, user_id: str | None = None) -> dict:
         return {"orders": [], "hasMore": False}
     where = "WHERE checkout.user_id = :uid" if user_id else ""
     orders = db.execute(text(f"""
-        SELECT checkout.*, account.email FROM {order_table(db)} AS checkout
+        SELECT checkout.id, checkout.state, checkout.quantity, checkout.currency,
+               checkout.amount_minor, checkout.created_at, checkout.refunded_at,
+               checkout.refunded_amount_minor, checkout.revoked_uses, checkout.payment_provider, account.email FROM {order_table(db)} AS checkout
         JOIN public.enterprise_users AS account ON account.id = checkout.user_id
         {where}
         ORDER BY checkout.created_at DESC, checkout.id DESC
@@ -45,7 +47,7 @@ def list_orders(db: Session, page: int, *, user_id: str | None = None) -> dict:
             "currency": order["currency"], "amountMinor": order["amount_minor"], "createdAt": order["created_at"],
             "refundedAt": order.get("refunded_at"), "refundedAmountMinor": order.get("refunded_amount_minor"),
             "revokedUses": order.get("revoked_uses"),
-            **({"email": order["email"]} if user_id is None else {}),
+            **({"email": order["email"], "provider": order["payment_provider"]} if user_id is None else {}),
         })
     return {"orders": results, "hasMore": len(orders) > PAGE_SIZE}
 
@@ -66,7 +68,30 @@ def admin_order(order_id: UUID, db: Session = Depends(get_db)):
     if not sandbox_orders_available(db):
         raise HTTPException(404, "Checkout order not found.")
     order = refund_order(db, order_id)
-    return {**order_usage(order), "can_reconcile": sandbox_grants_enabled(db)}
+    # Only staff requesting a single order receive billing details.
+    tax_id = order["billing_tax_id"]
+    billing = None
+    if order["billing_type"]:
+        billing = {
+            "type": order["billing_type"],
+            "buyer": f"{order['buyer_first_name']} {order['buyer_last_name']}",
+            "email": order["buyer_email"], "phone": order["buyer_phone"],
+            "company": order["billing_company_name"], "office": order["billing_tax_office"],
+            "tax_suffix": "••••" + tax_id[-4:] if tax_id and len(tax_id) > 4 else ("••••" if tax_id else None),
+            "address": ", ".join(filter(None, (
+                order["billing_address"], order["billing_city"], order["billing_postal_code"], order["country"]
+            ))),
+        }
+    legacy = order["payment_provider"] == "iyzico-sandbox"
+    return {
+        **order_usage(order), "provider": order["payment_provider"],
+        "payment_reference": order["merchant_oid"] or order["payment_id"],
+        "provider_total_minor": order["provider_total_minor"], "failure_code": order["failure_code"],
+        "quantity": order["quantity"], "created_at": order["created_at"],
+        "refunded_at": order["refunded_at"], "billing": billing,
+        "account_email": order["account_email"], "country": order["country"],
+        "can_reconcile": legacy and order["state"] == "success" and sandbox_grants_enabled(db),
+    }
 
 
 class RefundReview(BaseModel):

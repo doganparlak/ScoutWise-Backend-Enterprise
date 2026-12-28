@@ -19,13 +19,14 @@ REPORTING_DETAILS = "/v2/reporting/payment/details"
 
 def refund_order(db: Session, order_id: UUID) -> dict:
     order = db.execute(text(f"""
-        SELECT checkout.*, grant_row.id AS grant_id,
+        SELECT checkout.*, account.email AS account_email, grant_row.id AS grant_id,
                COALESCE(purchase.quantity + purchase.bonus_quantity, 0) AS granted,
                COALESCE(grant_row.quantity, 0) AS usable_quantity,
                usage.used, usage.in_progress
         FROM {order_table(db)} AS checkout
+        JOIN public.enterprise_users account ON account.id = checkout.user_id
         LEFT JOIN public.enterprise_usage_purchases AS purchase
-          ON purchase.payment_id = 'iyzico-sandbox:' || checkout.payment_id
+          ON purchase.order_id = checkout.id
          AND purchase.user_id = checkout.user_id
         LEFT JOIN public.enterprise_usage_grants AS grant_row
           ON grant_row.id = purchase.grant_id AND grant_row.user_id = purchase.user_id
@@ -106,6 +107,8 @@ def reconcile_refund(
     if not sandbox_grants_enabled(db):
         raise HTTPException(503, "Refund reconciliation requires the isolated sandbox database.")
     order = refund_order(db, order_id)
+    if order["payment_provider"] != "iyzico-sandbox":
+        raise HTTPException(409, "This order does not support sandbox refunds.")
     if order["refunded_at"] is not None and order["refunded_amount_minor"] is not None:
         if partial_revoked_uses is not None:
             raise HTTPException(409, "The order is already fully refunded.")

@@ -250,6 +250,8 @@ RESULT_SIGNED_FIELDS = ("paymentStatus", "paymentId", "currency", "basketId", "c
 
 
 def verify_checkout(db: Session, settings: SandboxSettings, order: dict, *, notified_payment_id: str | None = None) -> dict:
+    if order["payment_provider"] != "iyzico-sandbox":
+        raise HTTPException(409, "This order does not support sandbox verification.")
     if order["state"] == "success" or (order["state"] == "failure" and notified_payment_id is None):
         return order
     db.rollback()
