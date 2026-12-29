@@ -855,35 +855,56 @@ def pro_discovery(payload: DiscoveryIn, user_id: str = Depends(require_auth), ac
 
 
 @app.post("/pro/strategy-fit")
-@player_portraits
-def pro_strategy_fit(payload: StrategyFitIn, user_id: str = Depends(require_auth), accept_language: str | None = Header(default=None), db: Session = Depends(get_db)):
-    with meter_usage(db, user_id, "strategy_fit"):
-        return strategy_fit(db, user_id, payload, accept_language)
+def pro_strategy_fit(request: Request, payload: StrategyFitIn, user_id: str = Depends(require_auth),
+                     accept_language: str | None = Header(default=None), db: Session = Depends(get_db)):
+    from player_pool_module.portraits import resolve_players
+
+    def run(session):
+        with meter_usage(session, user_id, "strategy_fit"):
+            configure_progress()
+            result = strategy_fit(session, user_id, payload, accept_language)
+            return resolve_players(session, result)
+
+    return stream_report(run) if streaming_requested(request) else run(db)
 
 
 @app.post("/pro/league-fit/data")
 @player_portraits
 def pro_league_fit_data(payload: LeagueFitIn, user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
-    return league_fit_data(db, payload)
+    return league_fit_data(db, payload, cache_owner=str(user_id))
 
 
 @app.post("/pro/league-fit")
-@player_portraits
-def pro_league_fit(payload: LeagueFitInsightsIn, user_id: str = Depends(require_auth), accept_language: str | None = Header(default=None), db: Session = Depends(get_db)):
-    with meter_usage(db, user_id, "league_fit"):
-        return league_fit_insights(db, payload, accept_language)
+def pro_league_fit(request: Request, payload: LeagueFitInsightsIn, user_id: str = Depends(require_auth),
+                   accept_language: str | None = Header(default=None), db: Session = Depends(get_db)):
+    from player_pool_module.portraits import resolve_players
+
+    def run(session):
+        with meter_usage(session, user_id, "league_fit"):
+            configure_progress()
+            result = league_fit_insights(session, payload, accept_language, cache_owner=str(user_id))
+            return resolve_players(session, result)
+
+    return stream_report(run) if streaming_requested(request) else run(db)
 
 
 @app.post("/pro/team-fit")
-@player_portraits
 def pro_team_fit(
+    request: Request,
     payload: TeamFitIn,
     user_id: str = Depends(require_auth),
     accept_language: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    with meter_usage(db, user_id, "team_fit"):
-        return get_team_fit(db, payload, accept_language)
+    from player_pool_module.portraits import resolve_players
+
+    def run(session):
+        with meter_usage(session, user_id, "team_fit"):
+            configure_progress()
+            result = get_team_fit(session, payload, accept_language, cache_owner=str(user_id))
+            return resolve_players(session, result)
+
+    return stream_report(run) if streaming_requested(request) else run(db)
 
 
 @app.post("/pro/comparison-insights")

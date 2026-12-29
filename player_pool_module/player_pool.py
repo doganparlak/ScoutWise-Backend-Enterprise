@@ -18,6 +18,7 @@ from player_pool_module.utilities import (
 
 
 SEARCH_LIMIT = 100
+DISCOVERY_MIN_MINUTES = 450
 
 # Shared by normal full-profile search and final-winner hydration.
 PLAYER_IMAGE_JOIN = """
@@ -118,7 +119,7 @@ def role_short_sql() -> str:
     """
 
 
-def search_players(db: Session, filters: Dict[str, Any], *, all_matches: bool = False, candidate_roles: List[str] | None = None, candidate_choices: Dict[str, List[str]] | None = None, metadata_fields: List[str] | None = None, batch_size: int | None = None, discovery_metric_names: Dict[str, str] | None = None):
+def search_players(db: Session, filters: Dict[str, Any], *, all_matches: bool = False, candidate_roles: List[str] | None = None, candidate_choices: Dict[str, List[str]] | None = None, metadata_fields: List[str] | None = None, batch_size: int | None = None, discovery_metric_names: Dict[str, str] | None = None, discovery_scope: bool = False):
     world_cup_mode = bool(filters.get("worldCupMode"))
     table_name = player_pool_table(world_cup_mode)
     name = clean_str(filters.get("name"))
@@ -213,7 +214,8 @@ def search_players(db: Session, filters: Dict[str, Any], *, all_matches: bool = 
           AND {age} > 0 AND {age} <= 1.7976931348623157e308::numeric
           AND CARDINALITY(discovery_eligibility.roles) > 0
           AND {minutes} > 0 AND {matches} > 0
-          AND {minutes} * {matches} >= 90
+          -- Averaged minutes can multiply back to 449.99999999999993 for 450 minutes.
+          AND round({minutes} * {matches}, 8) >= {DISCOVERY_MIN_MINUTES}
           AND (SELECT COUNT(DISTINCT CAST(:eligibility_metric_names AS jsonb)->>field.key)
                FROM jsonb_each_text(metadata) AS field(key, value)
                WHERE CAST(:eligibility_metric_names AS jsonb) ? field.key
@@ -268,8 +270,9 @@ def search_players(db: Session, filters: Dict[str, Any], *, all_matches: bool = 
                 ) discovery_role_candidates"""
                 candidate_role_filter = ""
 
-    query = text(f"""
-        SELECT id, {content_sql} AS content, {image_sql} AS image_url
+    if discovery_scope:
+        image_join = ""
+    source = f"""
         FROM {source_sql}
         {image_join}
         {eligibility_join}
@@ -414,6 +417,10 @@ def search_players(db: Session, filters: Dict[str, Any], *, all_matches: bool = 
                     AND SUBSTRING(metadata->>'contract_end_date' FROM 1 FOR 10)::date <= CAST(:contract_end_date AS date)
                 )
               )
+    """
+    query = text(f"""
+        SELECT id, {content_sql} AS content, {image_sql} AS image_url
+        {source}
         ORDER BY
             CASE
                 WHEN :position_short IS NOT NULL THEN COALESCE((
@@ -441,9 +448,7 @@ def search_players(db: Session, filters: Dict[str, Any], *, all_matches: bool = 
         LIMIT :limit
     """)
 
-    result = db.execute(
-        query,
-        {
+    bindings = {
             **eligibility_params,
             "metadata_fields": metadata_fields,
             "name_q": player_name_pattern(name),
@@ -477,7 +482,11 @@ def search_players(db: Session, filters: Dict[str, Any], *, all_matches: bool = 
             "loan_end_date": loan_end_date,
             "contract_end_date": contract_end_date,
             "limit": None if all_matches else int(filters.get("limit") or SEARCH_LIMIT),
-        },
+        }
+    if discovery_scope:
+        return "SELECT id, (metadata->>'player_id')::bigint AS pid " + source, bindings
+    result = db.execute(
+        query, bindings,
         execution_options={"stream_results": True, "yield_per": batch_size} if batch_size else {},
     ).mappings()
 

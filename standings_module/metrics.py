@@ -26,7 +26,7 @@ TEAM_ADVANCED_METRICS = frozenset({
 PERIOD_ZONE = ZoneInfo('Europe/Istanbul')
 PERIOD_ANCHOR = date(2026, 1, 5)  # Monday; continuous 14-day blocks across years.
 COMPLETED_STATES = {5, 7, 8}  # FT, AET, FT after penalties; exclude walkovers.
-EXTRA_COUNTS = {'Through Balls', 'Passes In Final Third', 'Assists', 'Hit Woodwork', 'Substitutions', 'Clearances', 'Total Duels',
+EXTRA_COUNTS = {'Injuries', 'Through Balls', 'Passes In Final Third', 'Assists', 'Hit Woodwork', 'Substitutions', 'Clearances', 'Total Duels',
                 'Duels Lost', 'Aerials', 'Aerials Won', 'Tackles Won', 'Ball Recovery',
                 'Possession Lost', 'Dispossessed', 'Error Lead To Goal', 'Error Lead To Shot'}
 AVERAGES = {'Ball Possession %', 'Shooting Performance'}
@@ -226,7 +226,7 @@ def normalize_fixture(fixture):
               'home_team_id': locations['home'], 'away_team_id': locations['away'],
               'included_in_aggregation': fixture.get('state_id') in COMPLETED_STATES,
               'team_contributions': teams, 'player_contributions': players,
-              'coverage': {'teamAdvancedVersion': TEAM_ADVANCED_VERSION,
+              'coverage': {'teamFitVersion': 1, 'teamAdvancedVersion': TEAM_ADVANCED_VERSION,
                            'playerCountCoverageVersion': PLAYER_COUNT_COVERAGE_VERSION, 'playerMetricVersion': PLAYER_METRIC_VERSION, 'teamsWithStats': sum(bool(t['metrics']) for t in teams.values()),
                            'ratedPlayers': sum(p['rating'] is not None for p in players)}}
     result['source_fingerprint'] = hashlib.sha256(json.dumps(result, sort_keys=True, default=str).encode()).hexdigest()

@@ -4,6 +4,9 @@ from report_module.analysis_quality import generate_grounded
 
 from scoutwise_pro_module.comparison_insights import DiscoveryAnalysisContext, DISCOVERY_CONTEXT_PROMPT
 import json
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from report_module.progress import emit_progress
 import logging
 from typing import Literal, Union, get_args
 from fastapi import HTTPException
@@ -12,9 +15,20 @@ from api_module.utilities import normalize_lang
 from matchup_module.comparison import _fetch_player_metadata
 from scoutwise_pro_module.league_fit_verdict import VERDICT_LABELS
 from scoutwise_pro_module.pro import get_strategy
-from scoutwise_pro_module.team_fit import eligible_roles, target_metrics, rate, metric_families, STATISTICAL_WORDING
+from scoutwise_pro_module.team_fit import _shared_report, eligible_roles, target_metrics, rate, metric_families, STATISTICAL_WORDING
 
 logger = logging.getLogger(__name__)
+_summary_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="strategy-summary")
+
+
+def _cache_key(parts):
+    return sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).digest()
+
+
+def _metric_rows(names, available):
+    return [{'metric': name, 'value': available[name],
+             'unit': 'percent' if '%' in name or 'percentage' in name.lower() else 'value' if rate(name) else 'per90'}
+            for name in names]
 
 
 class StrategyFitIn(BaseModel):
@@ -129,15 +143,15 @@ def resolve_insights(result, available):
     titles = set()
     for requirement in values['requirements']:
         title = requirement['title'].strip().casefold()
-        names = requirement['metrics']
+        names = list(dict.fromkeys(requirement['metrics']))
         if not title or title in titles or not requirement['text'].strip():
             raise ValueError('Invalid requirement')
         titles.add(title)
-        if len(names) != len(set(names)) or any(name not in families.get(requirement['category'], []) for name in names):
+        if any(name not in families.get(requirement['category'], []) for name in names):
             raise ValueError('Invalid supporting metric')
         if not names and not requirement['limitation'].strip():
             raise ValueError('Missing evidence must be explained')
-        requirement['metrics'] = [{'metric': name, 'value': available[name], 'unit': 'percent' if '%' in name or 'percentage' in name.lower() else 'value' if rate(name) else 'per90'} for name in names]
+        requirement['metrics'] = _metric_rows(names, available)
     return values
 
 
@@ -156,22 +170,39 @@ def strategy_fit(db, user_id, payload, language):
     evidence = {'output_language': 'Turkish' if normalize_lang(language) == 'tr' else 'English', 'strategy': strategy, 'player': metadata.get('player_name') or metadata.get('name'), 'roles': eligible_roles(metadata), 'metrics': available, 'metric_categories': metric_families(available)}
     from scoutwise_pro_module.model import CHAT_LLM
     evidence['discovery_context'] = payload.discoveryContext.model_dump() if payload.discoveryContext else None
-    try:
-        output = strategy_insight_model(available)
-        result = generate_grounded(CHAT_LLM, output, [('system', PROMPT + (DISCOVERY_CONTEXT_PROMPT if payload.discoveryContext is not None else '')), ('human', json.dumps(evidence, ensure_ascii=False))], evidence)
-        result = output.model_validate(result.model_dump() if isinstance(result, BaseModel) else result)
+    preferred = ('Saves', 'Goals', 'Assists', 'Shots Total', 'Shots On Target', 'Key Passes',
+                 'Accurate Passes', 'Successful Dribbles', 'Duels Won', 'Tackles', 'Interceptions', 'Clearances')
+    names = [name for name in dict.fromkeys((*preferred, *available)) if name in available][:10]
+    emit_progress({'strategy': strategy, 'roles': evidence['roles'],
+                   'metrics': _metric_rows(names, available)}, 'statistics')
+
+    owner = str(user_id)
+    def generate():
+        # Only immutable strategy inputs go to the background thread, never the DB session.
+        lang_name = evidence['output_language']
+        summary_key = _cache_key(['strategy-summary', owner, lang_name, strategy])
+        future = _summary_pool.submit(_shared_report, summary_key,
+                                      lambda: summarize_strategy(CHAT_LLM, strategy, lang_name))
         try:
-            result = verbalize_requirements(CHAT_LLM, result, evidence['output_language'])
+            output = strategy_insight_model(available)
+            result = generate_grounded(CHAT_LLM, output, [('system', PROMPT + (DISCOVERY_CONTEXT_PROMPT if payload.discoveryContext is not None else '')), ('human', json.dumps(evidence, ensure_ascii=False))], evidence)
+            result = output.model_validate(result.model_dump() if isinstance(result, BaseModel) else result)
+            try:
+                result = verbalize_requirements(CHAT_LLM, result, evidence['output_language'])
+            except Exception as exc:
+                logger.warning('Strategy fit retained reviewed requirements after wording pass failed (%s)', type(exc).__name__)
+            try:
+                summary = future.result()
+            except Exception as exc:
+                logger.warning('Strategy fit retained the original strategy after summary failed (%s)', type(exc).__name__)
+                summary = strategy
+            lang = 'tr' if evidence['output_language'] == 'Turkish' else 'en'
+            return {**resolve_insights(result, available), 'summary': summary, 'strategy': strategy,
+                    'verdict': {'key': result.verdict, 'label': VERDICT_LABELS[result.verdict][lang]}}
         except Exception as exc:
-            logger.warning('Strategy fit retained reviewed requirements after wording pass failed (%s)', type(exc).__name__)
-        try:
-            summary = summarize_strategy(CHAT_LLM, strategy, evidence['output_language'])
-        except Exception as exc:
-            logger.warning('Strategy fit retained the original strategy after summary failed (%s)', type(exc).__name__)
-            summary = strategy
-        lang = 'tr' if evidence['output_language'] == 'Turkish' else 'en'
-        return {**resolve_insights(result, available), 'summary': summary, 'strategy': strategy,
-                'verdict': {'key': result.verdict, 'label': VERDICT_LABELS[result.verdict][lang]}}
-    except Exception as exc:
-        logger.error('Strategy fit generation failed for player=%s (%s)', payload.playerId, type(exc).__name__)
-        raise HTTPException(status_code=502, detail='Strategy fit insights could not be generated') from exc
+            future.cancel()
+            logger.error('Strategy fit generation failed for player=%s (%s)', payload.playerId, type(exc).__name__)
+            raise HTTPException(status_code=502, detail='Strategy fit insights could not be generated') from exc
+
+    key = _cache_key(['strategy-fit', owner, payload.playerId, evidence])
+    return _shared_report(key, generate)

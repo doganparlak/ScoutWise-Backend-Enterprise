@@ -304,6 +304,8 @@ def refresh(job):
             raise RuntimeError('A newer shared match-data format is in use; update this worker')
         missing = []
         advanced_missing = []
+        # Bound historical corrections per season to protect the upstream quota.
+        upgrades_left = 12
         for fid, fixture in sorted(fixtures.items()):
             if _stop.is_set():
                 raise RuntimeError('League summary refresh interrupted; it will resume')
@@ -328,6 +330,10 @@ def refresh(job):
             # Recheck recent corrections; settled contributions do not expire by age.
             # Interrupted initial backfills reuse already fetched contributions.
             if reusable_contribution(old, played, now):
+                if upgrades_left and not (old.get('coverage') or {}).get('teamFitVersion'):
+                    missing.append((fid, fixture))
+                    upgrades_left -= 1
+                    continue
                 if (old.get('coverage') or {}).get('teamAdvancedVersion', 0) < TEAM_ADVANCED_VERSION:
                     advanced_missing.append((fid, fixture))
                 if not old['included_in_aggregation']:
@@ -486,7 +492,7 @@ def publish(job, season):
             coverage=CAST(:coverage AS jsonb),fixture_count=:fixture_count,latest_included_kickoff_at=:latest_included_kickoff_at,
             league_name=:league_name,season_name=:season_name,calculation_version=:version,status='ready',
             computed_at=NOW(),updated_at=NOW(),next_refresh_at=CASE WHEN :rebuild_only THEN CAST(:next_refresh AS timestamptz)
-                ELSE NOW()+CASE WHEN :finished THEN INTERVAL '28 days' ELSE INTERVAL '2 days' END END,
+                ELSE NOW()+CASE WHEN :finished THEN INTERVAL '28 days' ELSE INTERVAL '24 hours' END END,
             lease_token=NULL,lease_expires_at=NULL,last_error=NULL
             WHERE league_id=:league AND season_id=:season AND lease_token=CAST(:token AS uuid)'''), params)
 
@@ -554,13 +560,15 @@ def _run():
                 continue
         except Exception as exc:
             log.warning('League summary worker unavailable (%s)', type(exc).__name__)
-        # Retry queued work promptly after another worker's lease expires.
-        # Otherwise scheduled refreshes only need twice-daily scheduling checks.
-        delay = 12 * 60 * 60
+        # Wake at the next scheduled refresh, rechecking external changes hourly.
         try:
             with SessionLocal() as db:
-                if db.execute(text("SELECT EXISTS (SELECT 1 FROM league_season_summaries WHERE status IN ('pending','processing'))")).scalar():
-                    delay = 60
+                delay = db.execute(text("""
+                    SELECT CASE WHEN bool_or(status IN ('pending','processing')) THEN 60
+                        ELSE greatest(60, least(3600, extract(epoch FROM
+                            (min(next_refresh_at) FILTER (WHERE status IN ('ready','failed')) - now()))::int))
+                        END FROM league_season_summaries
+                """)).scalar_one()
         except Exception:
             delay = 60
         _wake.wait(delay)

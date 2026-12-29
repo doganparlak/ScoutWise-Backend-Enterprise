@@ -7,6 +7,11 @@ from report_module.metric_validation import pooled_rate_counts
 
 from scoutwise_pro_module.comparison_insights import DiscoveryAnalysisContext, DISCOVERY_CONTEXT_PROMPT
 import json
+from hashlib import sha256
+from threading import Lock
+from concurrent.futures import Future
+from time import monotonic
+from report_module.progress import emit_progress
 import logging
 import math
 import re
@@ -22,6 +27,7 @@ from api_module.utilities import normalize_lang
 from matchup_module.comparison import _fetch_player_metadata
 from scoutwise_pro_module.competition_profile import competition_profile, load_competition_candidate
 from match_analysis_module import get_team_played_matches
+from standings_module.team_fit_source import league_reports
 from standings_module.team_derived import build_team_derived, DEFINITIONS as TEAM_DERIVED_DEFINITIONS
 from match_report_module.report import generate_match_report, PLAYER_METRIC_CATEGORY, TEAM_METRIC_CATEGORY, DERIVED_PERCENTAGE_METRICS
 
@@ -458,7 +464,46 @@ def verbalize_fit_sections(llm, result, language):
             messages.append(('human', 'The wording did not satisfy the required style. Describe only responsibilities and practical usage, without metric names, statistical wording or numbers.'))
 
 
-def get_team_fit(db, payload: TeamFitIn, accept_language):
+# Private to this worker. Only successful, fully validated reports are cached.
+_reports = {}
+_report_lock = Lock()
+
+
+_inflight = {}
+
+
+def _shared_report(key, generate):
+    with _report_lock:
+        item = _reports.get(key)
+        if item and item[0] > monotonic():
+            return json.loads(item[1])
+        _reports.pop(key, None)
+        pending = _inflight.get(key)
+        leader = pending is None
+        if leader:
+            pending = _inflight[key] = Future()
+    if not leader:
+        return json.loads(pending.result())
+    try:
+        result = generate()
+        encoded = json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
+        # Bound retained payloads to 128 x 256 KiB per worker.
+        if len(encoded) <= 256 * 1024:
+            with _report_lock:
+                if len(_reports) >= 128:
+                    _reports.pop(next(iter(_reports)))
+                _reports[key] = (monotonic() + 3600, encoded)
+        pending.set_result(encoded)
+        return result
+    except BaseException as exc:
+        pending.set_exception(exc)
+        raise
+    finally:
+        with _report_lock:
+            _inflight.pop(key, None)
+
+
+def get_team_fit(db, payload: TeamFitIn, accept_language, *, cache_owner=None):
     from scoutwise_pro_module.model import CHAT_LLM
     lang = normalize_lang(accept_language) or 'en'
     try:
@@ -473,17 +518,21 @@ def get_team_fit(db, payload: TeamFitIn, accept_language):
     roles = eligible_roles(candidate)
     if not roles:
         raise HTTPException(status_code=422, detail='Player position data is unavailable')
-    try:
-        fixtures = sorted((row for row in get_team_played_matches(payload.teamId, payload.leagueId) if row.get('thisSeason') and row.get('leagueId') == payload.leagueId and payload.teamId in (row.get('homeTeamId'), row.get('awayTeamId'))), key=lambda row: row.get('startingAt') or '', reverse=True)
-        fixture_ids = list(dict.fromkeys(row['fixtureId'] for row in fixtures))
-        if not fixture_ids:
-            raise HTTPException(status_code=422, detail='Not enough team performance data for this season')
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            reports = list(pool.map(lambda fixture_id: generate_match_report(fixture_id, lang, False), fixture_ids))
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail='Team performance data could not be loaded') from exc
+    reports = league_reports(db, payload.leagueId, payload.teamId)
+    if reports == []:
+        raise HTTPException(status_code=422, detail="Not enough League Analysis data for this team")
+    if reports is None:
+        try:
+            fixtures = sorted((row for row in get_team_played_matches(payload.teamId, payload.leagueId) if row.get('thisSeason') and row.get('leagueId') == payload.leagueId and payload.teamId in (row.get('homeTeamId'), row.get('awayTeamId'))), key=lambda row: row.get('startingAt') or '', reverse=True)
+            fixture_ids = list(dict.fromkeys(row['fixtureId'] for row in fixtures))
+            if not fixture_ids:
+                raise HTTPException(status_code=422, detail='Not enough team performance data for this season')
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                reports = list(pool.map(lambda fixture_id: generate_match_report(fixture_id, lang, False), fixture_ids))
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail='Team performance data could not be loaded') from exc
     team_rows = [next((row for row in report.get('teams', []) if int(row.get('id') or 0) == payload.teamId), {}) for report in reports]
     if any(not row or not metrics(row) for row in team_rows):
         raise HTTPException(status_code=422, detail='Team performance data is incomplete')
@@ -553,7 +602,7 @@ def get_team_fit(db, payload: TeamFitIn, accept_language):
     evidence = {
         'output_language': 'Turkish' if lang == 'tr' else 'English',
         'player': {'name': candidate.get('player_name'), 'roles': roles, 'league': candidate.get('league_name'), 'metrics_per90': candidate_stats},
-        'team': {'name': team_rows[0].get('name'), 'metrics_per_match': team_stats, 'played_match_count': len(fixture_ids)},
+        'team': {'name': team_rows[0].get('name'), 'metrics_per_match': team_stats, 'played_match_count': len(reports)},
         'positional_benchmark': {'roles': benchmark_roles, 'metrics_per90': positional_stats, 'basis': 'pooled target-team, target-competition player_comp_data records, normalized per 90'},
         'eligible_positional_peers': [{key: value for key, value in peer.items() if key != 'imageUrl'} for peer in peers],
         'metric_families': {'player': metric_families(candidate_stats), 'team': metric_families(team_stats)},
@@ -578,29 +627,50 @@ def get_team_fit(db, payload: TeamFitIn, accept_language):
 CLASSIFICATION FOR THIS ASSESSMENT: fixed_verdict is null. Choose exactly one verdict.key using the supplied candidate profile and the target team's collective tendencies: very_strong (Üstün uyum), strong (Yüksek uyum), conditional (Koşullu uyum), limited (Sınırlı uyum), weak (Zayıf uyum). Very strong means a compelling complementary contribution across the important role responsibilities; strong means clear complementary strengths outweigh adjustments; conditional means suitability depends on defined usage and support; limited means substantial role-relevant trade-offs; weak means broad measured incompatibility. Explain that choice consistently in overall and fit. Do not default to conditional merely because peers are absent. Missing peer evidence is not a player weakness. Do not invent a positional benchmark, league ranking or success probability. Player per-90 and team per-match figures have different units: interpret their football meaning, never compare their magnitudes directly. Do not mention fallback mechanics, absent peers or an alternative reference label in prose. Keep the existing short lengths and verbal interpretation requirements.
 """
     evidence['discovery_context'] = payload.discoveryContext.model_dump() if payload.discoveryContext else None
-    try:
-        output = team_fit_insight_model(candidate_stats, team_stats, peers, fallback_verdict=verdict is None)
-        result = generate_grounded(CHAT_LLM, output, [('system', PROMPT + classification_prompt + (DISCOVERY_CONTEXT_PROMPT if payload.discoveryContext is not None else '')), ('human', json.dumps(evidence, ensure_ascii=False))], evidence)
-        result = output.model_validate(result.model_dump() if isinstance(result, BaseModel) else result)
-        language = 'Turkish' if lang == 'tr' else 'English'
-        for rewrite in (verbalize_team_profile, verbalize_fit_sections):
-            try:
-                result = rewrite(CHAT_LLM, result, language)
-            except Exception as exc:
-                # These wording passes run after the evidence review.
-                logger.warning('Team fit retained reviewed text after %s failed (%s)',
-                               rewrite.__name__, type(exc).__name__)
-        response = build_result(result, candidate_stats, team_stats, peers, evidence['player']['name'], evidence['team']['name'], positional_stats,
-                                f"{evidence['team']['name']} · {'Rol ortalaması' if lang == 'tr' else 'Role average'}")
-    except Exception as exc:
-        logger.error('Team fit generation failed for player=%s team=%s league=%s (%s)',
-                     payload.playerId, payload.teamId, payload.leagueId, type(exc).__name__)
-        raise HTTPException(status_code=502, detail='Team fit insights could not be generated') from exc
-    if verdict is None:
-        verdict = {'key': result.verdict.key, 'label': VERDICT_LABELS[result.verdict.key]['tr' if lang == 'tr' else 'en']}
-    response['insights']['verdict'] = display_verdict(
-        verdict, assessment, minimum_sample_met=len(verdict_cohort) >= 2)
-    peer_groups = {ROLE_GROUP.get(role, role) for role in benchmark_roles}
-    candidate_groups = dict.fromkeys(ROLE_GROUP.get(role, role) for role in roles)
-    response['comparedRoleGroups'] = comparison_role_groups(group for group in candidate_groups if group in peer_groups)
-    return response
+    # The initial result uses exactly the final verdict's sample-size rule.
+    preview = display_verdict(verdict, assessment, minimum_sample_met=len(verdict_cohort) >= 2) if verdict else None
+    compared = sorted((assessment or {}).get('metricEvidence', []), key=lambda item: -item['weight'])[:12]
+    subject = evidence['player']['name']
+    emit_progress({
+        'verdict': preview,
+        'comparison': [
+            {'metric': item['metric'], 'subject': label, 'value': item['values'][index],
+             'unit': 'percent' if item['unit'] == 'percentage' else 'per90'}
+            for item in compared for index, label in enumerate((subject, 'Rol ortalaması' if lang == 'tr' else 'Role average'))
+        ],
+        'teamStats': evidence_rows([k for k in ('Ball Possession %', 'Shots Total', 'Passes', 'Goals', 'Expected Goals (xG)',
+                                               'Shots On Target', 'Key Passes', 'Tackles', 'Interceptions', 'Expected Goals Against (xGA)')
+                                    if k in team_stats], team_stats, evidence['team']['name'], False),
+    }, 'statistics')
+    if cache_owner:
+        key_material = [cache_owner, lang, payload.model_dump(mode='json'), evidence]
+        cache_key = sha256(json.dumps(key_material, sort_keys=True, ensure_ascii=False).encode()).digest()
+    def generate(verdict=verdict):
+        try:
+            output = team_fit_insight_model(candidate_stats, team_stats, peers, fallback_verdict=verdict is None)
+            result = generate_grounded(CHAT_LLM, output, [('system', PROMPT + classification_prompt + (DISCOVERY_CONTEXT_PROMPT if payload.discoveryContext is not None else '')), ('human', json.dumps(evidence, ensure_ascii=False))], evidence)
+            result = output.model_validate(result.model_dump() if isinstance(result, BaseModel) else result)
+            language = 'Turkish' if lang == 'tr' else 'English'
+            for rewrite in (verbalize_team_profile, verbalize_fit_sections):
+                try:
+                    result = rewrite(CHAT_LLM, result, language)
+                except Exception as exc:
+                    # These wording passes run after the evidence review.
+                    logger.warning('Team fit retained reviewed text after %s failed (%s)',
+                                   rewrite.__name__, type(exc).__name__)
+            response = build_result(result, candidate_stats, team_stats, peers, evidence['player']['name'], evidence['team']['name'], positional_stats,
+                                    f"{evidence['team']['name']} · {'Rol ortalaması' if lang == 'tr' else 'Role average'}")
+        except Exception as exc:
+            logger.error('Team fit generation failed for player=%s team=%s league=%s (%s)',
+                         payload.playerId, payload.teamId, payload.leagueId, type(exc).__name__)
+            raise HTTPException(status_code=502, detail='Team fit insights could not be generated') from exc
+        if verdict is None:
+            verdict = {'key': result.verdict.key, 'label': VERDICT_LABELS[result.verdict.key]['tr' if lang == 'tr' else 'en']}
+        response['insights']['verdict'] = display_verdict(
+            verdict, assessment, minimum_sample_met=len(verdict_cohort) >= 2)
+        peer_groups = {ROLE_GROUP.get(role, role) for role in benchmark_roles}
+        candidate_groups = dict.fromkeys(ROLE_GROUP.get(role, role) for role in roles)
+        response['comparedRoleGroups'] = comparison_role_groups(group for group in candidate_groups if group in peer_groups)
+        return response
+
+    return _shared_report(cache_key, generate) if cache_owner else generate()
