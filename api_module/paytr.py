@@ -1,10 +1,11 @@
-"""PayTR iFrame test checkout. Never accepts live orders or grants credits."""
+"""PayTR iFrame checkout with distinct test and live orders."""
 import base64
 import hmac
 import ipaddress
 import json
 import os
 import re
+from typing import Literal
 from urllib.parse import parse_qsl
 from uuid import UUID, uuid4
 
@@ -31,6 +32,7 @@ class Invoice(BaseModel):
 
 
 class Order(SandboxOrderIn):
+    paymentMode: Literal["test", "live"] = "test"
     invoice: Invoice | None = None
     identityNumber: str = Field(default="", max_length=0)
     city: str = Field(min_length=1, max_length=400)
@@ -45,9 +47,17 @@ def credentials():
     return mid, key, salt
 
 
+def checkout_mode():
+    test = os.getenv("PAYTR_TEST_ENABLED") == "true"
+    live = os.getenv("PAYTR_LIVE_ENABLED") == "true"
+    if test == live:
+        raise HTTPException(503, "Select exactly one payment mode")
+    return "test" if test else "live"
+
+
 def config():
     origin = os.getenv("PAYTR_RETURN_ORIGIN", "").rstrip("/")
-    if os.getenv("PAYTR_TEST_ENABLED") != "true" or origin not in (
+    if (checkout_mode() == "live" and not origin.startswith("https://")) or origin not in (
         "https://scoutwise.ai", "https://www.scoutwise.ai", "http://localhost:3000", "http://127.0.0.1:3000"
     ):
         raise HTTPException(503, "Test payments disabled")
@@ -64,12 +74,15 @@ def available():
         config()
     except HTTPException:
         return {"enabled": False}
-    return {"enabled": True}
+    return {"enabled": True, "mode": checkout_mode()}
 
 
 @router.post("/initialize")
 def initialize(order: Order, request: Request, user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
     mid, key, salt, origin = config()
+    if order.paymentMode != checkout_mode():
+        raise HTTPException(409, "Checkout mode changed")
+    test = order.paymentMode == "test"
     email = individual_email(db, user_id)
     amount = PACKAGE_AMOUNTS_MINOR[order.quantity]
     if amount != order.displayedAmountMinor:
@@ -98,7 +111,7 @@ def initialize(order: Order, request: Request, user_id: str = Depends(require_au
     basket = base64.b64encode(json.dumps([[f"ScoutWise {order.quantity} analyses", f"{amount//100}.{amount%100:02}", 1]]).encode()).decode()
     data = dict(merchant_id=mid, user_ip=str(ip), merchant_oid=oid.hex, email=email,
                 payment_amount=str(amount), user_basket=basket, no_installment="1",
-                max_installment="0", currency="TL", test_mode="1")
+                max_installment="0", currency="TL", test_mode="1" if test else "0")
     signature_fields = ("merchant_id", "user_ip", "merchant_oid", "email", "payment_amount",
                         "user_basket", "no_installment", "max_installment", "currency", "test_mode")
     token = sign(key, "".join(data[k] for k in signature_fields) + salt)
@@ -119,9 +132,9 @@ def initialize(order: Order, request: Request, user_id: str = Depends(require_au
         (id,user_id,country,currency,amount_minor,quantity,locale,package_checkout,payment_provider,merchant_oid,
          buyer_first_name,buyer_last_name,buyer_email,buyer_phone,billing_type,billing_address,billing_city,
          billing_postal_code,billing_company_name,billing_tax_office,billing_tax_id)
-        VALUES (:id,:uid,:country,'TRY',:amount,:quantity,:locale,true,'paytr-test',:oid,
+        VALUES (:id,:uid,:country,'TRY',:amount,:quantity,:locale,true,:provider,:oid,
                 :first,:last,:email,:phone,:kind,:address,:city,:postal,:company,:office,:tax)
-    """), dict(id=str(oid), uid=user_id, country=order.country, amount=amount, quantity=order.quantity,
+    """), dict(provider="paytr-test" if test else "paytr", id=str(oid), uid=user_id, country=order.country, amount=amount, quantity=order.quantity,
                locale=order.locale, oid=oid.hex, first=order.firstName, last=order.lastName, email=email,
                phone=order.phone, kind="business" if inv else "individual", address=order.address,
                city=order.city, postal=order.postalCode or None, company=inv.name if inv else None,
@@ -138,13 +151,14 @@ def settle(fields, db):
     if not hmac.compare_digest(sign(key, oid + salt + status + total).encode(), signature.encode()):
         raise HTTPException(403, "Invalid signature")
     row = db.execute(text("""
-        SELECT state, amount_minor FROM public.enterprise_orders
-        WHERE merchant_oid=:oid AND payment_provider='paytr-test' FOR UPDATE
+        SELECT id,user_id,state,amount_minor,payment_provider,quantity,currency FROM public.enterprise_orders
+        WHERE merchant_oid=:oid AND payment_provider IN ('paytr-test','paytr') FOR UPDATE
     """), {"oid": oid}).mappings().one_or_none()
     if not row:
         raise HTTPException(404, "Unknown order")
     success = status == "success"
-    if fields.get("test_mode") != "1" or (success and (
+    test = row["payment_provider"] == "paytr-test"
+    if fields.get("test_mode", "0") != ("1" if test else "0") or (success and (
         int(total) != row["amount_minor"] or fields.get("payment_amount") != str(row["amount_minor"])
         or fields.get("currency") not in ("TL", "TRY")
     )):
@@ -154,9 +168,19 @@ def settle(fields, db):
         db.execute(text("""
             UPDATE public.enterprise_orders SET state=:state, verified_at=now(),
               payment_id=:pid, provider_total_minor=:total, failure_code=:code
-            WHERE merchant_oid=:oid AND payment_provider='paytr-test' AND state='pending'
+            WHERE merchant_oid=:oid AND payment_provider IN ('paytr-test','paytr') AND state='pending'
         """), dict(state="success" if success else "failure", pid=oid if success else None,
                    total=int(total) or None, oid=oid, code=code if not success and re.fullmatch("[0-9]{1,64}", code) else None))
+        if success and not test:
+            uses = db.execute(text("""
+                SELECT quantity + bonus_quantity FROM public.record_enterprise_usage_purchase(
+                    :uid, :payment, :qty, :amount, :currency, :order_id)
+            """), dict(uid=row["user_id"], payment="paytr:" + oid, qty=row["quantity"],
+                       amount=row["amount_minor"], currency=row["currency"], order_id=row["id"])).scalar_one()
+            if uses != row["quantity"]:
+                raise HTTPException(409, "Unexpected grant")
+            db.execute(text("UPDATE public.enterprise_orders SET credited_uses=:uses WHERE id=:id"),
+                       dict(uses=uses, id=row["id"]))
     db.commit()
     return PlainTextResponse("OK")
 
@@ -182,11 +206,11 @@ async def callback(request: Request, db: Session = Depends(get_db)):
 @router.get("/orders/{order_id}")
 def result(order_id: UUID, user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
     row = db.execute(text("""
-        SELECT state AS status, quantity, locale, currency, country, amount_minor AS "amountMinor",
+        SELECT state AS status, payment_provider, credited_uses AS "creditedUses", quantity, locale, currency, country, amount_minor AS "amountMinor",
                refunded_at AS "refundedAt", refunded_amount_minor AS "refundedAmountMinor",
                revoked_uses AS "revokedUses"
-        FROM public.enterprise_orders WHERE id=:id AND user_id=:uid AND payment_provider='paytr-test'
+        FROM public.enterprise_orders WHERE id=:id AND user_id=:uid AND payment_provider IN ('paytr-test','paytr')
     """), dict(id=str(order_id), uid=user_id)).mappings().one_or_none()
     if not row:
         raise HTTPException(404)
-    return {**row, "testGrantsEnabled": False, "creditedUses": None}
+    return {**row, "testGrantsEnabled": False, "simulation": row["payment_provider"] == "paytr-test"}
