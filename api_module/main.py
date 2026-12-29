@@ -203,10 +203,6 @@ MESSAGES = {
         "en": "New password must be different from your current password",
         "tr": "Yeni şifre mevcut şifrenden farklı olmalı",
     },
-    "signup_not_allowed": {
-        "en": "You are not authorized to sign up. Please contact us via support@scoutwise.ai.",
-        "tr": "Kayıt olma yetkiniz tanımlanmamıştır. Lütfen support@scoutwise.ai aracılığı ile iletişime geçin.",
-    },
     "admin_only": {
         "en": "Only the ScoutWise admin can manage authorized enterprise users.",
         "tr": "Yetkili enterprise kullanıcılarını yalnızca ScoutWise admin yönetebilir.",
@@ -224,20 +220,6 @@ def lock_enterprise_signup_email(db: Session, email: str) -> None:
         text("SELECT pg_advisory_xact_lock(hashtextextended('enterprise-signup:' || lower(:email), 0))"),
         {"email": email},
     )
-
-
-def require_enterprise_signup_allowlist(db: Session, email: str, language: str | None) -> None:
-    allowed = db.execute(
-        text("""
-            SELECT EXISTS (
-                SELECT 1 FROM public.enterprise_auth_allowlist
-                WHERE is_active AND lower(email) = lower(:email)
-            )
-        """),
-        {"email": email},
-    ).scalar_one()
-    if not allowed:
-        raise HTTPException(status_code=403, detail=msg("signup_not_allowed", language))
 
 
 def check_enterprise_signup_code_interval(db: Session, email: str, language: str) -> None:
@@ -1008,7 +990,6 @@ def signup(
         )
 
     lock_enterprise_signup_email(db, email_norm)
-    require_enterprise_signup_allowlist(db, email_norm, preferred)
     existing = db.execute(
         text(
             """
@@ -1077,7 +1058,6 @@ def request_signup_code(
     preferred = normalize_lang(accept_language) or "tr"
 
     lock_enterprise_signup_email(db, email)
-    require_enterprise_signup_allowlist(db, email, preferred)
     row = db.execute(
         text(
             """
@@ -1110,7 +1090,6 @@ def verify_signup_code(
 ):
     email = body.email.strip()
     lock_enterprise_signup_email(db, email)
-    require_enterprise_signup_allowlist(db, email, accept_language)
     user_id = verify_email_code(db, email=email, code=body.code.strip(), purpose="signup")
     if not user_id:
         raise HTTPException(status_code=400, detail=msg("invalid_or_expired_code", accept_language))
