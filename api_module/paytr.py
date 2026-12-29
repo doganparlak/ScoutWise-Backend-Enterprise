@@ -182,7 +182,9 @@ async def callback(request: Request, db: Session = Depends(get_db)):
 @router.get("/orders/{order_id}")
 def result(order_id: UUID, user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
     row = db.execute(text("""
-        SELECT state AS status, quantity, locale, currency, country, amount_minor AS "amountMinor"
+        SELECT state AS status, quantity, locale, currency, country, amount_minor AS "amountMinor",
+               refunded_at AS "refundedAt", refunded_amount_minor AS "refundedAmountMinor",
+               revoked_uses AS "revokedUses"
         FROM public.enterprise_orders WHERE id=:id AND user_id=:uid AND payment_provider='paytr-test'
     """), dict(id=str(order_id), uid=user_id)).mappings().one_or_none()
     if not row:

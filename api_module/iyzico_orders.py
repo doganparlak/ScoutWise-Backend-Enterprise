@@ -47,7 +47,8 @@ def list_orders(db: Session, page: int, *, user_id: str | None = None) -> dict:
             "currency": order["currency"], "amountMinor": order["amount_minor"], "createdAt": order["created_at"],
             "refundedAt": order.get("refunded_at"), "refundedAmountMinor": order.get("refunded_amount_minor"),
             "revokedUses": order.get("revoked_uses"),
-            **({"email": order["email"], "provider": order["payment_provider"]} if user_id is None else {}),
+            "provider": order["payment_provider"],
+            **({"email": order["email"]} if user_id is None else {}),
         })
     return {"orders": results, "hasMore": len(orders) > PAGE_SIZE}
 
@@ -82,6 +83,15 @@ def admin_order(order_id: UUID, db: Session = Depends(get_db)):
                 order["billing_address"], order["billing_city"], order["billing_postal_code"], order["country"]
             ))),
         }
+    from api_module.paytr_refunds import enabled
+    history = None
+    ready = enabled(order["payment_provider"]) and bool(db.scalar(text(
+        "SELECT to_regclass('public.enterprise_paytr_refunds') IS NOT NULL")))
+    if ready:
+        history = db.execute(text("""
+            SELECT reference_no,state,amount_minor,updated_at FROM public.enterprise_paytr_refunds
+            WHERE order_id=:id ORDER BY created_at DESC LIMIT 1
+        """), {"id": order_id}).mappings().one_or_none()
     legacy = order["payment_provider"] == "iyzico-sandbox"
     return {
         **order_usage(order), "provider": order["payment_provider"],
@@ -90,6 +100,8 @@ def admin_order(order_id: UUID, db: Session = Depends(get_db)):
         "quantity": order["quantity"], "created_at": order["created_at"],
         "refunded_at": order["refunded_at"], "billing": billing,
         "account_email": order["account_email"], "country": order["country"],
+        "paytr_refunds_enabled": ready,
+        "last_refund": dict(history) if history else None,
         "can_reconcile": legacy and order["state"] == "success" and sandbox_grants_enabled(db),
     }
 
