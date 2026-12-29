@@ -50,12 +50,12 @@ def validate(o, req):
         raise HTTPException(409, "Invalid total or analysis in progress")
     if o["payment_provider"] == "paytr" and (not o["grant_id"] or o["granted"] != o["credited_uses"]):
         raise HTTPException(409, "Purchase reconciliation required")
-    test = o["payment_provider"] == "paytr-test"
+    test = o["payment_provider"] == "paytr-test" and not o["grant_id"]
     quantity = o["quantity"] if test else o["granted"]
     price = o["amount_minor"]
     if quantity <= 0 or price <= 0:
         raise HTTPException(409, "Invalid package")
-    # Test purchases never have grants. Recover simulated units from cumulative cents.
+    # Legacy test orders without grants. Recover simulated units from cumulative cents.
     prior = ((req.previousMinor * quantity + price // 2) // price if test else (o["revoked_uses"] or 0))
     available = quantity - prior if test else order_usage(o)["remaining"]
     if req.revokeCount > available or prior + req.revokeCount > quantity:
@@ -134,8 +134,7 @@ def issue_refund(order_id: UUID, req: Refund, db: Session = Depends(get_db), adm
     if outcome != "confirmed":
         db.commit()
         raise HTTPException(502, outcome)
-    test = order["payment_provider"] == "paytr-test"
-    if not test and order["grant_id"]:
+    if order["grant_id"]:
         if full or req.revokeCount == order["usable_quantity"]:
             db.execute(text("UPDATE public.enterprise_usage_grants SET expires_at=clock_timestamp() WHERE id=:id"),
                        dict(id=order["grant_id"]))
@@ -146,7 +145,7 @@ def issue_refund(order_id: UUID, req: Refund, db: Session = Depends(get_db), adm
         UPDATE public.enterprise_orders SET refunded_amount_minor=:total,
           revoked_uses=coalesce(revoked_uses,0)+:n,
           refunded_at=CASE WHEN :full THEN clock_timestamp() ELSE NULL END WHERE id=:oid
-    """), dict(total=total, n=0 if test else req.revokeCount, full=full, oid=order_id))
+    """), dict(total=total, n=req.revokeCount if order["grant_id"] else 0, full=full, oid=order_id))
     updated = refund_order(db, order_id)
     db.commit()
     return {**order_usage(updated), "refunded_at": updated["refunded_at"]}

@@ -143,6 +143,28 @@ def initialize(order: Order, request: Request, user_id: str = Depends(require_au
     return {"token": result["token"], "order": str(oid)}
 
 
+def credit_test_order(db, order_id):
+    # Keep simulated credits out of the paid purchases ledger.
+    order = db.execute(text("""
+        SELECT user_id, quantity FROM public.enterprise_orders
+        WHERE id=:id AND payment_provider='paytr-test' AND state='success'
+          AND verified_at IS NOT NULL AND test_grant_id IS NULL AND refunded_at IS NULL
+          AND coalesce(refunded_amount_minor,0)=0
+          AND NOT EXISTS (SELECT 1 FROM public.enterprise_paytr_refunds r
+                          WHERE r.order_id=:id AND r.state IN ('pending','review','confirmed'))
+        FOR UPDATE
+    """), {"id":order_id}).mappings().one_or_none()
+    if not order:
+        return
+    db.execute(text("SELECT id FROM public.enterprise_users WHERE id=:uid FOR UPDATE"), {"uid":order["user_id"]})
+    grant = db.execute(text("""
+        INSERT INTO public.enterprise_usage_grants (user_id,source,quantity,created_at)
+        VALUES (:uid,'purchase',:qty,clock_timestamp()) RETURNING id
+    """), dict(uid=order["user_id"],qty=order["quantity"])).scalar_one()
+    db.execute(text("UPDATE public.enterprise_orders SET test_grant_id=:grant WHERE id=:id"),
+               dict(grant=grant,id=order_id))
+
+
 def settle(fields, db):
     _, key, salt = credentials()
     oid, status, total, signature = [fields.get(k, "") for k in ("merchant_oid", "status", "total_amount", "hash")]
@@ -171,6 +193,8 @@ def settle(fields, db):
             WHERE merchant_oid=:oid AND payment_provider IN ('paytr-test','paytr') AND state='pending'
         """), dict(state="success" if success else "failure", pid=oid if success else None,
                    total=int(total) or None, oid=oid, code=code if not success and re.fullmatch("[0-9]{1,64}", code) else None))
+        if success and test:
+            credit_test_order(db, row["id"])
         if success and not test:
             uses = db.execute(text("""
                 SELECT quantity + bonus_quantity FROM public.record_enterprise_usage_purchase(
@@ -206,7 +230,7 @@ async def callback(request: Request, db: Session = Depends(get_db)):
 @router.get("/orders/{order_id}")
 def result(order_id: UUID, user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
     row = db.execute(text("""
-        SELECT state AS status, payment_provider, credited_uses AS "creditedUses", quantity, locale, currency, country, amount_minor AS "amountMinor",
+        SELECT state AS status, payment_provider, CASE WHEN test_grant_id IS NOT NULL THEN quantity ELSE credited_uses END AS "creditedUses", quantity, locale, currency, country, amount_minor AS "amountMinor",
                refunded_at AS "refundedAt", refunded_amount_minor AS "refundedAmountMinor",
                revoked_uses AS "revokedUses"
         FROM public.enterprise_orders WHERE id=:id AND user_id=:uid AND payment_provider IN ('paytr-test','paytr')

@@ -20,7 +20,7 @@ REPORTING_DETAILS = "/v2/reporting/payment/details"
 def refund_order(db: Session, order_id: UUID) -> dict:
     order = db.execute(text(f"""
         SELECT checkout.*, account.email AS account_email, grant_row.id AS grant_id,
-               COALESCE(purchase.quantity + purchase.bonus_quantity, 0) AS granted,
+               CASE WHEN checkout.test_grant_id IS NOT NULL THEN checkout.quantity ELSE COALESCE(purchase.quantity + purchase.bonus_quantity, 0) END AS granted,
                COALESCE(grant_row.quantity, 0) AS usable_quantity,
                usage.used, usage.in_progress
         FROM {order_table(db)} AS checkout
@@ -29,7 +29,7 @@ def refund_order(db: Session, order_id: UUID) -> dict:
           ON purchase.order_id = checkout.id
          AND purchase.user_id = checkout.user_id
         LEFT JOIN public.enterprise_usage_grants AS grant_row
-          ON grant_row.id = purchase.grant_id AND grant_row.user_id = purchase.user_id
+          ON grant_row.id = COALESCE(checkout.test_grant_id, purchase.grant_id) AND grant_row.user_id = checkout.user_id
         LEFT JOIN LATERAL (
             SELECT COUNT(*) FILTER (WHERE event.reserved_until IS NULL) AS used,
                    COUNT(*) FILTER (WHERE event.reserved_until > now()) AS in_progress
