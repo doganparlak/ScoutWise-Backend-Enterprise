@@ -31,6 +31,7 @@ from api_module.enterprise_usage import (
     usage_ledger_available,
 )
 from api_module.iyzico_sandbox import router as iyzico_sandbox_router
+from api_module.paytr import router as paytr_router
 from api_module.iyzico_orders import router as iyzico_orders_router
 from coach_pool_module.portraits import team_payload, with_coach_portraits
 from coach_pool_module.coach_pool import CoachPoolSearchIn, CoachPoolRow, coach_filter_options, search_coaches
@@ -263,6 +264,7 @@ def require_enterprise_admin(db: Session, user_id: str, accept_language: str | N
 
 app = FastAPI(title="ScoutWise Enterprise Backend")
 app.include_router(iyzico_sandbox_router)
+app.include_router(paytr_router)
 app.include_router(iyzico_orders_router)
 from api_module.report_center import router as report_center_router
 app.include_router(report_center_router)
