@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from report_module.progress import streaming_requested, stream_report, configure_progress, emit_progress
 import datetime as dt
 import json
@@ -825,7 +826,10 @@ def pro_similarity_eligibility(payload: SimilarPlayersIn, user_id: str = Depends
 
 @app.post("/pro/similar-players")
 def pro_similar_players(payload: SimilarPlayersIn, user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
-    with meter_usage(db, user_id, "similar_players"):
+    # Only the unfiltered three-player preview is free.
+    if payload.preview and payload.filters.model_dump(exclude_defaults=True):
+        raise HTTPException(status_code=422, detail="preview_filters_not_supported")
+    with nullcontext() if payload.preview else meter_usage(db, user_id, "similar_players"):
         result = similar_players(db, payload)
         enrich_player_rows(db, [match["player"] for match in result["players"]])
         return result
@@ -3998,6 +4002,31 @@ def _get_or_create_enterprise_player_pool_report_from_payload(
             raise HTTPException(status_code=500, detail="Report generation failed") from exc
 
 
+SCOUT_REPORT_VERSION = 16
+
+
+@app.get("/player-pool/report-statuses")
+def player_report_statuses(user_id: str = Depends(require_auth),
+                           accept_language: str | None = Header(default=None),
+                           db: Session = Depends(get_db)):
+    rows = db.execute(text("""
+        SELECT COALESCE(player_payload->>'sportmonksPlayerId', player_payload->>'player_id') AS provider,
+               COALESCE(player_payload->>'club_player_id', player_payload->>'playerId') AS club,
+               status
+        FROM enterprise_player_pool_scouting_reports
+        WHERE user_id = :uid AND COALESCE(language, 'en') = :lang AND version = :version
+          AND (status = 'ready' OR (status = 'processing' AND updated_at >= NOW() - INTERVAL '30 minutes'))
+        ORDER BY updated_at
+    """), {"uid": user_id, "lang": normalize_lang(accept_language) or "en",
+           "version": SCOUT_REPORT_VERSION}).mappings()
+    statuses = {}
+    for row in rows:
+        for key in ("provider", "club"):
+            if row[key]:
+                statuses[f"{key}:{row[key]}"] = row["status"]
+    return statuses
+
+
 @app.post("/player-pool/report", response_model=EnterpriseScoutingReportOut)
 def create_enterprise_player_pool_report(
     payload: EnterpriseScoutingReportIn,
@@ -4009,7 +4038,7 @@ def create_enterprise_player_pool_report(
     if streaming_requested(request):
         return stream_report(lambda db: create_enterprise_player_pool_report(payload, user_id, accept_language, db))
     lang = normalize_lang(accept_language) or "en"
-    version = 16
+    version = SCOUT_REPORT_VERSION
     player_payload = payload.model_dump(exclude_none=True)
     return _get_or_create_enterprise_player_pool_report_from_payload(
         db,
@@ -4033,7 +4062,7 @@ def get_or_create_enterprise_scouting_report(
     if streaming_requested(request):
         return stream_report(lambda db: get_or_create_enterprise_scouting_report(favorite_id, background_tasks, payload, user_id, accept_language, db))
     lang = normalize_lang(accept_language) or "en"
-    version = 16
+    version = SCOUT_REPORT_VERSION
 
     favorite_row = _get_owned_enterprise_favorite(db, favorite_id, user_id)
     player_payload = _enterprise_favorite_identity(favorite_row)
