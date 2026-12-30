@@ -195,11 +195,46 @@ def _finding_drafts(findings):
     ]
 
 
-def findings_complete(findings):
+def _topics_complete(findings):
     return len(findings) == 2 and all(
         len(sides.get(side, ())) == 2
         for sides in findings.values() for side in ('strength', 'weakness')
     )
+
+
+def findings_complete(findings):
+    return _topics_complete(findings) and all(
+        len(card.get('metrics', [])) == 4
+        for sides in findings.values() for side in ('strength', 'weakness') for card in sides[side]
+    )
+
+
+def _complete_display_metrics(bound, samples, lang):
+    # Preserve the supporting evidence. Fill only from recorded, comparable values.
+    from match_report_module.team_profile_comparison import TEAM_FINDING_SIZES, _fill_relative, _team_context
+    for index, sample in enumerate(samples):
+        own, other = sample['metrics'], samples[1 - index]['metrics']
+        metrics = {name: {'label': name, 'matchesCovered': own[name].get('matches_covered') or 0}
+                   for name in own.keys() & other.keys()}
+        sides = bound[sample['id']]
+        used = {m['metric_name'] for cards in sides.values() for card in cards for m in card['metrics']}
+        prepared = {'strength': [], 'weakness': []}
+        for side, cards in sides.items():
+            for card in cards:
+                original = {m['metric_name']: m for m in card['metrics']}
+                names = _team_context(card['id'], original, metrics, used)
+                if len(names) == 4:
+                    used.update(names)
+                    prepared[side].append({'findingId': card['id'], 'title': card['title'],
+                        'description': card['description'], 'metrics': [
+                            {'label': name, 'detail': 'context' if name not in original or original[name].get('context_only') else ''}
+                            for name in names]})
+        _fill_relative(prepared, metrics, own, other, int(lang != 'tr'), TEAM_FINDING_SIZES)
+        for side, cards in prepared.items():
+            sides[side] = [{'id': card['findingId'], 'title': card['title'], 'description': card['description'],
+                            'metrics': [{'metric_name': m['label'], 'team': own[m['label']], 'opponent': other[m['label']],
+                                         **({'context_only': True} if m.get('detail') == 'context' else {})}
+                                        for m in card['metrics']]} for card in cards]
 
 
 def build_pre_match_findings(usages, lang, teams=(), previous=None):
@@ -284,7 +319,7 @@ Choose topics and metrics only from allowed_metrics for the specific team and si
         except Exception:
             logger.exception('Pre-match findings generation failed')
             break
-    if not findings_complete(bound):
+    if not _topics_complete(bound):
         # Fill from the validated pool if the model leaves slots open. In a
         # sparse matchup a topic can be usable on either side, so allocate the
         # two sets jointly before selecting any replacement metrics.
@@ -329,6 +364,7 @@ Choose topics and metrics only from allowed_metrics for the specific team and si
                             names.append(min(context_names, key=lambda name: (name != preferred, *relevance(name))))
                     fallback.append({'team_id': team_id, 'side': side, 'topic': topic, 'metrics': names})
         bound = _bind_findings({'themes': fallback}, samples, lang, allowed_metrics)
+    _complete_display_metrics(bound, samples, lang)
     return bound if any(cards for sides in bound.values() for cards in sides.values()) else {}
 
 

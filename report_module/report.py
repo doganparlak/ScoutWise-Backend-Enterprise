@@ -2039,17 +2039,6 @@ def _build_derived_efficiency_context(metric_docs: List[Dict[str, Any]]) -> str:
 
 def _build_category_metric_context(player_card: Dict[str, Any], metric_docs: List[Dict[str, Any]]) -> str:
     category_values: Dict[str, List[str]] = {}
-    position_counts = _normalized_position_counts(
-        (player_card or {}).get("position_counts") or (player_card or {}).get("positionCounts")
-    )
-    if position_counts:
-        total = sum(position_counts.values())
-        values = []
-        for role, count in position_counts.items():
-            percent = round((count / total) * 100) if total else 0
-            values.append(f"{role}={count} appearances / {percent}%")
-        category_values["Pitch Map"] = values
-
     for category, metrics in CATEGORY_PERSPECTIVE_METRICS.items():
         values: List[str] = []
         for metric in metrics:
@@ -2072,8 +2061,6 @@ def _build_category_metric_context(player_card: Dict[str, Any], metric_docs: Lis
         "You must output exactly one CATEGORY PERSPECTIVES bullet for every category in REQUIRED_CATEGORY_PERSPECTIVES. Missing any required category is invalid.",
         "Do not repeat the raw metric names or values in the perspective text; use them only to reason.",
         "Write a deeper scouting interpretation: first frame the general profile, then add one sharp, confident takeaway.",
-        "For Pitch Map, interpret the player's observed zones and role relationships. Do not mention raw role counts, percentages, or phrases such as all matches / 100%. Use the distribution only as background reasoning.",
-        "For Pitch Map, if multiple connected positions exist, explain the player's ability to move between related zones; if the profile is role-specialized, describe the tactical meaning without quoting the percentage.",
         "For Errors & Discipline, lower values are generally better. Interpret it as a risk-control / discipline profile, not as a positive-volume category.",
         "Use the player's name naturally when it helps the sentence. Name usage is allowed in every category, including Defending and Errors & Discipline.",
         "Available category metrics:",

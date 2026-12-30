@@ -4,7 +4,7 @@ from math import isfinite
 
 from report_module.attacking_styles import select_team_styles
 
-VERSION = 8
+VERSION = 9
 TASKS = {
     'attack': [('Goals',1.3,'finishing'),('Expected Goals',1,'finishing'),('Shots Total',1,'shots'),
                ('Key Passes',1.2,'creation'),('Expected Assists',1,'creation'),('Assists',1.1,'assists'),
@@ -73,6 +73,15 @@ def select_players(report,team_id,side):
             chosen += [RATE_PAIRS[name] for name in chosen if name in RATE_PAIRS and RATE_PAIRS[name] in values][:4-len(chosen)]
         if len(chosen)<3:
             continue
+        # Supplement the display without awarding the same contribution twice.
+        if len(chosen) == 3:
+            support = (('Shots On Target', 'Dribble Attempts', 'Total Crosses', 'Accurate Passes')
+                       if side == 'attack' else ('Total Duels', 'Aerials', 'Tackles'))
+            candidates = [name for name, _, _ in signals] + list(support)
+            extra = next((name for name in candidates if name not in chosen and values.get(name, 0) > 0), None)
+            if extra is None:
+                continue
+            chosen.append(extra)
         score = sum(max(s[1] for s in signals if s[2]==family) for family in families)
         source = {name:_cell(name,values[name]) for name in chosen}
         ranked.append((score,{'playerId':row['player_id'],'name':row.get('player_name') or '',

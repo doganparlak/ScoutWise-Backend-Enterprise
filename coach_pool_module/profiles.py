@@ -15,7 +15,7 @@ from match_report_module.report import TEAM_METRIC_CATEGORY, DERIVED_PERCENTAGE_
 from . import analysis as history, comparison, tactics
 from .progressive import NARRATIVE_LOCKS, progressive_response
 
-VERSION = 20
+VERSION = 21
 PLAYER_METRICS = tactics.DETAIL_METRICS
 ATTACK_PLAYER_METRICS = {'Passes','Key Passes','Shots Total','Successful Dribbles','Total Crosses','Passes In Final Third','Through Balls','Touches'}
 DEFENCE_PLAYER_METRICS = {'Tackles','Interceptions','Ball Recovery','Clearances','Duels Won','Total Duels','Aerials Won','Fouls','Tackles Won'}
@@ -145,6 +145,12 @@ def pool(samples,keys,meta):
     return [{'key':key,**meta[key],'value':round(sum(s[key][0] for s in samples)/sum(s[key][1] for s in samples)*(100 if meta[key]['percentage'] and key!='Ball Possession %' else 1),3)} for key in keys]
 
 
+def _minimum_sample(period, fraction):
+    # For short competitions require every match rather than an impossible five.
+    count = period['matchCount']
+    return max(1, min(5, count), math.ceil(count * fraction))
+
+
 def build_evidence(db,periods,groups,coach_id):
     from .evidence import load_period
     meta={};seasons=[]
@@ -166,7 +172,7 @@ def build_evidence(db,periods,groups,coach_id):
         rows=[]
         for season in seasons:
             samples=[s for s in season['samples'] if key in s]
-            if len(samples)<max(5,math.ceil(season['period']['matchCount']*.7)):continue
+            if len(samples)<_minimum_sample(season['period'], .7):continue
             metric=pool(samples,[key],meta)[0]
             observations=[s[key][0]/s[key][1]*(100 if definition['percentage'] and key!='Ball Possession %' else 1) for s in samples]
             mean=sum(observations)/len(observations)
@@ -218,7 +224,7 @@ def materialize(plan,seasons,meta,side):
     rows=[];players=[];sample_values=[]
     for season in seasons:
         p=season['period'];matched=[sample for sample in season['samples'] if all(k in sample for k in keys)]
-        if len(matched)<max(5,math.ceil(p['matchCount']*.6)):continue
+        if len(matched)<_minimum_sample(p, .6):continue
         metrics=pool(matched,keys,meta)
         rows.append({'periodId':p['id'],'team':p['team'],'season':p['season'],'teamImageUrl':p['teamImageUrl'],
             'matches':p['matchCount'],'covered':len(matched),'supports':True,'metrics':metrics})

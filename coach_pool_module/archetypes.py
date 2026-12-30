@@ -3,7 +3,7 @@ import json
 import os
 from copy import deepcopy
 from itertools import combinations
-from .classification import rank_styles, distinct_attack_candidate
+from .classification import rank_styles
 
 ATTACK={
  'positional':('Pozisyonel Hücum','Positional Attack','Possession, pass accuracy, formation continuity and role participation are proxies; never assert spacing or off-ball positioning.'),
@@ -82,7 +82,7 @@ BUNDLES = {
 def fit_candidates(catalog, side):
     registry = ATTACK if side == 'attack' else DEFENCE
     return [{**row, 'label':{'tr':registry[row['id']][0], 'en':registry[row['id']][1]},
-        'readingBoundary':registry[row['id']][2], 'evidenceType':'statistical_fit'} for row in rank_styles(catalog, side)]
+        'readingBoundary':registry[row['id']][2], 'evidenceType':'statistical_fit'} for row in rank_styles(catalog, side, relative=True) if row["coverage"] > 0]
 
 
 def default_plan(archetype, catalog, side):
@@ -104,6 +104,8 @@ def materialize_supported(plan, seasons, meta, side):
     # A missing fourth metric must not discard a coherent three-metric explanation.
     for size in (4, 3):
         for subset in combinations(keys, size):
+            if plan.get('anchors') and not plan['anchors'].intersection(subset):
+                continue
             if not set(plan.get('requiredMetrics',[])).issubset(subset):
                 continue
             candidate = {**plan, 'metrics':list(subset), 'primaryMetric':subset[0]}
@@ -139,16 +141,22 @@ def generate(seasons, meta, catalog, perspective, allow_ai=True, fixed_topics=No
     output = deepcopy(fixed_topics) if fixed_topics is not None else {}
     if fixed_topics is None:
         for side in ('attack','defence'):
-            topics, selected_fits = [], []
-            for option in options[side]:
-                if side == 'attack' and not distinct_attack_candidate(option, selected_fits):
-                    continue
+            topics = []
+            # Rank both sides alike. Evidence selection must not rerank the styles.
+            for option in options[side][:2]:
                 plan = default_plan(option['id'], catalog, side)
-                if side == 'attack':
-                    core = [s['metric'] for s in option['distinctiveSignals']]
-                    pool = list(dict.fromkeys(core + plan['metricPool']))
-                    plan = {**plan, 'metrics':pool[:4], 'metricPool':pool, 'requiredMetrics':core}
+                signals = sorted(option['signals'], key=lambda s: -s['weight'] * s['support'] * s['coverage'])
+                pool = list(dict.fromkeys([s['metric'] for s in signals] + plan['metricPool']))
+                plan.update(metrics=pool[:4], metricPool=pool)
                 topic = materialize_supported(plan, seasons, meta, side)
+                if topic is None:
+                    # Keep the ranked identity when its usual evidence is sparse.
+                    # Require at least one actual signal from that style.
+                    extra = [key for key in catalog if key not in pool and
+                             any(key in preferred for preferred, _ in BUNDLES[side].values())]
+                    expanded = {**plan, 'metricPool': pool + sorted(extra),
+                                'anchors': {signal['metric'] for signal in signals}}
+                    topic = materialize_supported(expanded, seasons, meta, side)
                 if topic is None:
                     continue
                 topic.update({'id':option['id'], 'title':option['label'], 'evidenceType':'statistical_fit',
@@ -156,9 +164,6 @@ def generate(seasons, meta, catalog, perspective, allow_ai=True, fixed_topics=No
                     'description':{'tr':DESCRIPTIONS[side][option['id']][0], 'en':DESCRIPTIONS[side][option['id']][1]}})
                 topic['summary'] = {lang:engine.fallback_explanation(topic, meta, lang) for lang in ('tr','en')}
                 topics.append(topic)
-                selected_fits.append(option)
-                if len(topics) == 2:
-                    break
             output[side] = topics
     if not allow_ai or not os.getenv('OPENAI_API_KEY'):
         return output

@@ -129,10 +129,11 @@ ABSTRACT
 - Do not repeat raw metric lists. Capture the scouting meaning of the section.
 
 CATEGORY PERSPECTIVES
+- Never generate a category perspective for Pitch Map / Saha Haritası.
 - For each category listed under CATEGORY_METRIC_CONTEXT / REQUIRED_CATEGORY_PERSPECTIVES, provide exactly 1 bullet.
 - Do not skip Defending or Errors & Discipline if they appear in REQUIRED_CATEGORY_PERSPECTIVES.
 - If REQUIRED_CATEGORY_PERSPECTIVES says None, write no bullets under CATEGORY PERSPECTIVES.
-- The current target categories are Pitch Map, Contribution & Impact, Goalkeeping, Shooting & Finishing, Passing & Distribution, Defending, and Errors & Discipline when their context is available.
+- The current target categories are Contribution & Impact, Goalkeeping, Shooting & Finishing, Passing & Distribution, Defending, and Errors & Discipline when their context is available.
 - Provide the Goalkeeping category perspective ONLY when the player is a goalkeeper or the REQUIRED_CATEGORY_PERSPECTIVES explicitly requires Goalkeeping for a goalkeeper profile.
 - Each bullet must be a premium ScoutWise perspective for the corresponding metric page in the UI.
 - Do NOT rewrite metric names or raw metric values in the perspective text.
@@ -141,8 +142,6 @@ CATEGORY PERSPECTIVES
 - The player name may appear naturally in any of these categories. Name usage is not limited to Shooting & Finishing.
 - Interpret metrics relative to the player's observed role family, not as if every player should be judged against the same positional baseline. If an attack-line / wide-line player (LW, RW, CF, CAM, LM, RM) shows strong defensive activity for that role family, describe it as a valuable out-of-possession edge even if the raw defensive volume would not match a defender. If a defensive-line player shows strong attacking, progression, crossing, final-third, or creative signals for that role family, describe it as a positive extra dimension rather than dismissing it because they are not an attacker.
 - Use DERIVED_EFFICIENCY_CONTEXT where it sharpens the category perspective: shot quality and conversion for Shooting & Finishing, assist efficiency for Passing & Distribution, and dribble accuracy for Contribution & Impact or progression-related interpretation.
-- For Pitch Map, interpret the zones and role relationships, not the numeric distribution. Do not mention role counts, percentages, "100%", "all matches", or similar numeric distribution wording.
-- For Pitch Map, if multiple connected positions exist, explain how the player can move between related zones inside the game model. If the profile is concentrated in one zone, describe the tactical meaning of that specialization without quoting the percentage.
 - For Errors & Discipline, remember lower values are better. Do not praise volume there; interpret risk control, concentration, discipline, and how the profile behaves under pressure.
 - Keep each perspective to 2 strong sentences. Avoid generic safe wording.
 

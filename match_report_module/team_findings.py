@@ -13,7 +13,7 @@ from standings_module.metrics import kickoff
 from standings_module.stages import EUROPEAN_LEAGUES, stage_scope
 from standings_module.team_derived import BALANCES, MIRRORS, number as signed_number
 
-VERSION = 11
+VERSION = 12
 _LOG = logging.getLogger(__name__)
 
 
@@ -134,6 +134,16 @@ def _candidate_pairs(own, opponent):
             supporting = {name for name in common - context if _supports(name, own[name], opponent[name], side)}
             opposing = {name for name in common - context if _supports(
                 name, own[name], opponent[name], 'weakness' if side == 'strength' else 'strength')}
+            # Keep three independent signals for ranking. The fourth cell can
+            # add context, including a recorded zero, but must not contradict the finding.
+            fourth_pool = {
+                name for name in (pool | context) & own.keys() & opponent.keys()
+                if (own[name]['value'] > 0 or opponent[name]['value'] > 0)
+                and (name in context or not _supports(name, own[name], opponent[name],
+                                                     'weakness' if side == 'strength' else 'strength'))
+            }
+            if len(fourth_pool) < 4:
+                continue
             for names in combinations(sorted(common), 3):
                 if len({_family(name) for name in names}) != len(names):
                     continue
@@ -144,7 +154,7 @@ def _candidate_pairs(own, opponent):
                     continue
                 score = sum(gaps[name] for name in evidence) / len(evidence)
                 families = frozenset(_family(name) for name in names)
-                by_topic[topic].append((score, topic, side, names, evidence, families))
+                by_topic[topic].append((score, topic, side, names, evidence, families, fourth_pool))
 
     # Keep a few distinct evidence sets per topic so the fixture can reuse fewer
     # metrics without enumerating every combination from broad categories.
@@ -183,19 +193,19 @@ def _fixture_pair_score(pairs, goal_margin):
 
 
 def _extend_findings(selected, own, opponent):
-    # Preserve the chosen topics and add only independent, supporting evidence.
     used = {family for card in selected for family in card[5]}
-    for score, topic, side, names, evidence, families in sorted(selected, key=lambda card: -card[0]):
-        context = {'dribbling': {'Dribble Attempts'}, 'progression': {'Dangerous Attacks'}}.get(topic, set())
-        eligible = [name for name in TOPIC_METRICS[topic] - context
-                    if _family(name) not in used and name in own and name in opponent
-                    and own[name]['value'] > 0 and opponent[name]['value'] > 0
-                    and _supports(name, own[name], opponent[name], side)]
-        if len(names) == 3 and eligible:
-            extra = min(eligible, key=lambda name: (-_gap(name, own, opponent), name))
-            names = (*names, extra)
+    for _, topic, side, names, evidence, families, pool in sorted(selected, key=lambda card: -card[0]):
+        def priority(name):
+            family = _family(name)
+            return (family in families, family in used,
+                    not _supports(name, own[name], opponent[name], side),
+                    -_gap(name, own, opponent), name)
+
+        extra = min(pool.difference(names), key=priority)
+        names = (*names, extra)
+        if extra not in {'Dribble Attempts', 'Dangerous Attacks'} and _supports(extra, own[extra], opponent[extra], side):
             evidence = evidence | {extra}
-            used.add(_family(extra))
+        used.add(_family(extra))
         yield topic, side, names, evidence
 
 

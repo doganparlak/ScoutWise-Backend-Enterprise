@@ -35,6 +35,8 @@ class SectionIn(BaseModel):
 
 def section_key(section, payload):
     body = {k: v for k, v in payload.items() if k != 'stream'}
+    if section == 'profiles':
+        body['profileVersion'] = profiles.VERSION
     if 'periodIds' in body:
         body['periodIds'] = sorted(set(body['periodIds']))
     if 'slots' in body:

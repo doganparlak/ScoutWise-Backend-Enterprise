@@ -8,7 +8,7 @@ from api_module.database import benchmark_engine
 from standings_module.metrics import normalize_fixture
 from standings_module.team_derived import build_team_derived
 
-VERSION = 2
+VERSION = 6
 _LOG = logging.getLogger(__name__)
 
 
@@ -21,7 +21,7 @@ def finding_snapshots(fixtures, full_fixtures):
         if not raw:
             continue
         try:
-            contribution = normalize_fixture({**fixture, **raw, 'lineups': []})
+            contribution = normalize_fixture({**fixture, **raw})
         except (ValueError, TypeError, KeyError):
             continue
         rows[fixture['id']] = {**contribution, 'league': fixture.get('league'),
@@ -36,7 +36,7 @@ def _stored_snapshots(usages):
     try:
         with benchmark_engine.connect() as db:
             rows = db.execute(text("""
-                SELECT fixture_id, league_id, season_id, kickoff_at, team_contributions,
+                SELECT fixture_id, league_id, season_id, kickoff_at, team_contributions, player_contributions,
                        coverage->>'scope' AS phase
                 FROM league_match_contributions
                 WHERE fixture_id=ANY(CAST(:ids AS bigint[])) AND included_in_aggregation=TRUE
@@ -47,16 +47,43 @@ def _stored_snapshots(usages):
         return {}
 
 
+def _profile_lineups(row, roster, team_id):
+    from match_report_module.report import _categorize, PLAYER_METRIC_CATEGORY
+    lineups = []
+    for player in row.get('player_contributions') or []:
+        pid = int(player['playerId'])
+        if int(player['teamId']) != team_id or not player.get('minutes') or (roster and pid not in roster):
+            continue
+        info = roster.get(pid, {})
+        values = {**(player.get('metrics') or {}), 'Minutes Played': player['minutes']}
+        if player.get('rating') is not None:
+            values['Rating'] = player['rating']
+        categories, extras = _categorize([{'name': k, 'data': {'value': v}} for k, v in values.items()],
+                                         PLAYER_METRIC_CATEGORY)
+        position = info.get('position_id')
+        lineups.append({'team_id': team_id, 'player_id': pid,
+                        'player_name': info.get('player_name') or player.get('name'),
+                        'player_image_url': info.get('player_image_url') or player.get('imageUrl'),
+                        'position_id': position, 'position_name': info.get('position_name') or
+                        {24: 'Goalkeeper', 25: 'Defender', 26: 'Midfielder', 27: 'Attacker'}.get(position, ''),
+                        'categories': categories,
+                        'expected_metrics': [m for m in extras if m['name'].startswith('Expected ')]})
+    return lineups
+
+
 def build_scoped_findings(usages, lang, fixture, snapshots=None):
+    from match_report_module.report import (_team_player_metric_reports, build_team_report_attack_profile,
+                                            build_team_report_defense_profile)
     from match_report_module.team_profile_comparison import (
         _attach_competition_matches, _competition_badge, _competition_scopes, _finding_metrics,
-        _finding_options, _paired_performance,
+        _finding_options, _paired_performance, TEAM_FINDING_SIZES,
     )
 
     rows = snapshots if snapshots is not None else _stored_snapshots(usages)
     output = {}
     for usage in usages:
         team_id = int(usage['team_id'])
+        roster = {int(p["player_id"]): p for p in usage.get("players") or [] if p.get("player_id")}
         reports = []
         results = {row['fixture_id']: row for row in usage.get('results', []) if row.get('fixture_id')}
         ids = usage.get('selected_fixture_ids') or list(results)
@@ -80,15 +107,32 @@ def build_scoped_findings(usages, lang, fixture, snapshots=None):
             ]}} for tid, data in (row['team_contributions'] or {}).items()]
             reports.append({'fixture': {'id': fid, 'starting_at': str(row['kickoff_at'])},
                             'league': league, 'season': row.get('season') or {'id': row['season_id']},
-                            'stage': stage, 'teams': teams})
+                            'stage': stage, 'teams': teams, 'lineups': _profile_lineups(row, roster, team_id)})
         scopes = []
         for (league, season, phase), selected in _competition_scopes(reports).items():
             own, opponent = _paired_performance(selected, team_id)
             metrics = _finding_metrics(own, opponent)
-            _attach_competition_matches(selected, team_id, ({'themes': [{'metrics': list(metrics.values())}]},))
+            prepared = _team_player_metric_reports(selected)
+            profiles = {}
+            for side, builder in [('attack', build_team_report_attack_profile), ('defence', build_team_report_defense_profile)]:
+                profile = builder(selected, team_id, {}, lang, include_analysis=False, prepared_player_reports=prepared)
+                profiles[side] = profile
+            _attach_competition_matches(selected, team_id, (*profiles.values(), {'themes': [{'metrics': list(metrics.values())}]}))
+            badge = _competition_badge(league, season, phase, selected)
+            for profile in profiles.values():
+                for theme in profile['themes']:
+                    for cell in theme['metrics']:
+                        if not cell.get('competitionMatches') and cell.get('matchesCovered'):
+                            from standings_module.metrics import numeric
+                            value = numeric(str(cell.get('value', '')).strip('%'))
+                            if value is not None:
+                                cell['competitionMatches'] = [{**badge, 'value': value, 'covered': cell['matchesCovered'],
+                                                               'percentile': None, 'benchmarkSize': 0}]
             metrics = {name: metric for name, metric in metrics.items() if metric.get('competitionMatches')}
-            strength, weakness = _finding_options(own, opponent, lang, metrics)
-            scopes.append({'competition': _competition_badge(league, season, phase, selected),
+            strength, weakness = _finding_options(own, opponent, lang, metrics, sizes=TEAM_FINDING_SIZES)
+            scopes.append({'competition': badge, 'attack': profiles['attack']['themes'],
+                           'defence': profiles['defence']['themes'],
+                           'contributors': {side: profile['players'] for side, profile in profiles.items()},
                            'strength': strength['themes'], 'weakness': weakness['themes']})
         if scopes:
             preferred = (fixture.get('league') or {}).get('id')

@@ -16,6 +16,8 @@ from scoutwise_pro_module.discovery import ALIASES, BUNDLES, CONTEXT_METRICS, CA
 
 from scoutwise_pro_module.similarity_weights import feature_weights
 
+from .similarity_roles import profiles, overlap
+
 MIN_COVERAGE = 0.70
 MIN_COMMON_METRICS = 15
 MIN_CATEGORIES = 3
@@ -64,7 +66,14 @@ def identity(row):
     return str(row['content'].get('player_id') or f"row:{row['id']}")
 
 
-def rank_similar(source_row, rows):
+def provider_id(row):
+    try:
+        return int(str(row['content'].get('player_id')).split('.')[0])
+    except ValueError:
+        return None
+
+
+def rank_similar(source_row, rows, db=None):
     source = player_metrics(source_row['content'], include_context=True)
     role_shares = discovery_roles(source_row['content'])
     # Expand only roles that passed the existing primary/secondary-role rule.
@@ -102,6 +111,17 @@ def rank_similar(source_row, rows):
         values = distributions[metric]
         return (bisect_left(values, value) + bisect_right(values, value)) / (2 * len(values))
     target = {m: percentile(m, source[m]) for m in weights}
+    role_stats = {}
+    if db is not None:
+        ids = {provider_id(entry['row']) for entry in eligible.values()}
+        ids.add(provider_id(source_row))
+        ids.discard(None)
+        role_stats = dict(db.execute(text("""
+            SELECT player_id, roles FROM player_discovery_scores
+            WHERE status='eligible' AND player_id = ANY(CAST(:ids AS bigint[]))
+        """), {'ids': list(ids)}).all())
+    reference = profiles(role_shares, role_stats.get(provider_id(source_row)))
+
     def scored_candidates():
         for entry in eligible.values():
             common = [m for m in weights if m in entry['metrics']]
@@ -115,7 +135,13 @@ def rank_similar(source_row, rows):
                 continue
             cosine = min(1.0, max(0.0, dot / norm))
             closeness = 1 - sum(weights[m] * abs(target[m] - candidate[m]) for m in common) / coverage
-            score = round(100 * (0.7 * cosine + 0.3 * closeness), 1)
+            role_fit = None
+            if reference:
+                stats = role_stats.get(provider_id(entry['row']))
+                role_fit = overlap(reference, profiles(entry['roles'], stats), role_shares)
+            similarity = (.7 * cosine + .3 * closeness if role_fit is None else
+                          .6 * cosine + .25 * closeness + .15 * role_fit)
+            score = round(100 * similarity, 1)
             yield {'player': entry['row'], 'similarity': score, 'coverage': round(100 * coverage, 1), 'commonMetricCount': len(common), 'matchedRoles': entry['roles']}
     # Consume every score, retaining at most 50 ranking entries. nsmallest
     # preserves the previous stable ordering, including exact key ties.
@@ -155,7 +181,8 @@ def _player_data_revision(db):
             return None
         with _rank_cache_lock:
             _revision_enabled.add(bind)
-    return db.execute(text("SELECT revision FROM public.scoutwise_player_data_revision WHERE singleton")).scalar_one()
+    return tuple(db.execute(text("""SELECT revision, (SELECT max(calculated_at) FROM player_discovery_scores)
+        FROM public.scoutwise_player_data_revision WHERE singleton""")).one())
 
 
 def _profile_fingerprint(content):
@@ -175,7 +202,7 @@ def _rank_candidates(db, source, filters):
     return [
         (int(match['player']['id']), _profile_fingerprint(match['player']['content']),
          {key: value for key, value in match.items() if key != 'player'})
-        for match in rank_similar(source, rows)
+        for match in rank_similar(source, rows, db)
     ]
 
 
@@ -215,4 +242,4 @@ def similar_players(db, payload):
                 _rank_cache.move_to_end(cache_key)
                 if len(_rank_cache) > MAX_CACHED_RANKINGS:
                     _rank_cache.popitem(last=False)
-    return {'players': results, 'minimumCoverage': 70, 'minimumCommonMetrics': MIN_COMMON_METRICS, 'minimumCategories': MIN_CATEGORIES, 'method': 'role-weighted-percentile-cosine70-closeness30-v3'}
+    return {'players': results, 'minimumCoverage': 70, 'minimumCommonMetrics': MIN_COMMON_METRICS, 'minimumCategories': MIN_CATEGORIES, 'method': 'role-weighted-percentile-cosine60-closeness25-role15-fallback70-30-v4'}

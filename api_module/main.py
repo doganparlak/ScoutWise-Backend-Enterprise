@@ -808,6 +808,45 @@ def enterprise_report_player_percentiles(player_id: int, include_scopes: bool = 
     return build_domestic_percentiles(db, metadata or {'player_id': player_id}, include_scopes=include_scopes)
 
 
+@app.post("/pro/players/tactical-roles")
+def squad_tactical_roles(player_ids: list[int] = Body(..., min_length=1, max_length=100),
+                         user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
+    from scoutwise_pro_module.team_fit import eligible_roles, team_role_profiles
+    ids = list(dict.fromkeys(player_ids))
+    if not ids or len(ids) > 100 or any(i <= 0 or i > 2**53 - 1 for i in ids):
+        raise HTTPException(status_code=422, detail="Invalid squad")
+    rows = db.execute(text("""
+        SELECT split_part(metadata->>'player_id', '.', 1) AS pid,
+               metadata->'position_counts' AS counts, metadata->>'primary_position_code' AS code
+        FROM player_data WHERE metadata->>'player_id' ~ '^[0-9]+([.]0+)?$'
+        AND split_part(metadata->>'player_id', '.', 1) = ANY(CAST(:ids AS text[]))
+        ORDER BY id
+    """), {"ids": [str(i) for i in ids]})
+    positions = {}
+    for pid, counts, code in rows:
+        if int(pid) not in positions:
+            positions[int(pid)] = eligible_roles({"position_counts": counts, "primary_position_code": code})
+    result = team_role_profiles(db, ids[0], positions.get(ids[0], {}),
+                                [{"playerId": i, "roles": positions.get(i, {})} for i in ids[1:]])
+    return {"categories": result["categories"], "players": {**result["peers"], str(ids[0]): result["candidate"]}}
+
+
+@app.get("/pro/players/{player_id}/tactical-roles")
+def pro_player_tactical_roles(player_id: int, user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
+    """Use the provider ID shared by player profiles and archived scouting reports."""
+    from scoutwise_pro_module.team_fit import eligible_roles, team_role_profiles
+    metadata = db.execute(text("""SELECT metadata FROM player_data
+        WHERE (CASE WHEN (metadata->>'player_id') ~ '^[0-9]+([.]0+)?$'
+                    THEN trunc((metadata->>'player_id')::numeric)::text
+                    ELSE NULL END) = CAST(:player_id AS text) LIMIT 1"""),
+        {'player_id': player_id}).scalar()
+    roles = eligible_roles(metadata or {})
+    if not roles:
+        return {"roles": [], "categories": []}
+    profiles = team_role_profiles(db, player_id, roles, [])
+    return {"roles": profiles["candidate"], "categories": profiles["categories"]}
+
+
 @app.get("/pro/players/{player_id}/percentiles")
 def pro_player_percentiles(player_id: int, user_id: str = Depends(require_auth), db: Session = Depends(get_db)):
     from scoutwise_pro_module.pro import get_player_percentiles
@@ -2990,15 +3029,16 @@ def upgrade_saved_pre_match_findings(db, report_id, user_id, content, snapshot_t
     if not usage or (current and scoped_current):
         return content
     db.rollback()
-    upgraded = content if current or scoped_current else enrich_pre_match_findings(content)
+    has_scopes = all(str(team["team_id"]) in (usage.get("scoped_team_findings") or {}) for team in usage.get("teams") or [])
+    upgraded = content if current or scoped_current or has_scopes else enrich_pre_match_findings(content)
     findings = (upgraded["recent_squad_usage"] if current else
                 enrich_tactical_plans(upgraded["recent_squad_usage"], content.get("teams") or [], lang))
     if not scoped_current:
-        scoped = {**(findings.get("scoped_team_findings") or {}),
-                  **build_scoped_findings(findings.get("teams") or [], lang, content)}
+        rebuilt = build_scoped_findings(findings.get("teams") or [], lang, content)
+        scoped = {**(findings.get("scoped_team_findings") or {}), **rebuilt}
         if scoped:
             findings = {**findings, "scoped_team_findings": scoped,
-                        "scoped_team_findings_version": SCOPED_FINDINGS_VERSION if len(scoped) == len(findings["teams"]) else 0}
+                        "scoped_team_findings_version": SCOPED_FINDINGS_VERSION if len(rebuilt) == len(findings["teams"]) else 0}
     if findings != usage:
         patch = {key: findings[key] for key in (
             "team_findings", "team_findings_version", "team_tactical_plans", "team_tactical_plans_key",

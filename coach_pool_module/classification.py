@@ -165,7 +165,7 @@ def signal_values(catalog):
     return result
 
 
-def rank_styles(catalog, side, secondary_match=False):
+def rank_styles(catalog, side, secondary_match=False, *, relative=False):
     signals = signal_values(catalog)
     ranked = []
     for identity, weights in WEIGHTS[side].items():
@@ -185,7 +185,7 @@ def rank_styles(catalog, side, secondary_match=False):
         coverage = observed / sum(weights.values())
         core = distinctive_attack_signals(identity, evidence) if side == 'attack' else []
         secondary = False
-        if side == 'attack' and (coverage < .65 or score < .5 or not core):
+        if not relative and side == 'attack' and (coverage < .65 or score < .5 or not core):
             # A single match can show a secondary route without establishing a
             # dominant identity. Still require observed defining evidence from
             # every core group, rather than awarding a label for generic context.

@@ -23,7 +23,8 @@ from .style_profile_ranks import lineup_style_ranks
 from .style_profiles import TASKS
 from .team_findings import _comparison_metrics, _family, _match_metrics
 
-DISPLAY_VERSION = 15
+DISPLAY_VERSION = 18
+TEAM_FINDING_SIZES = (4,)
 FINDING_SIZES = (4, 3, 2)
 _LOG = logging.getLogger(__name__)
 _BENCHMARK_ERRORS = (SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError, KeyError)
@@ -41,7 +42,7 @@ def visual_profile(styles, shortlist, cell, version, side):
         chosen = {}
         for name, _, family in available:
             chosen.setdefault(family, name)
-        if len(chosen) < 2:
+        if len(chosen) < 4:
             continue
         metrics = []
         for canonical in list(chosen.values())[:4]:
@@ -171,9 +172,38 @@ def _relative_topics(metrics, own, opponent):
     return sorted(topics)
 
 
-def _fill_relative(cards, metrics, own, opponent, locale):
+# Supplement only the display, never the score that determines the finding.
+_RELATED_TOPICS = {
+    'creation': ('progression', 'finishing'), 'finishing': ('creation',),
+    'passing': ('progression', 'dribbling'), 'progression': ('passing', 'creation'),
+    'dribbling': ('progression', 'duels'), 'set_pieces': ('creation', 'finishing'),
+    'duels': ('recoveries', 'discipline'), 'recoveries': ('duels', 'threat'),
+    'threat': ('recoveries', 'errors'), 'errors': ('threat', 'passing'),
+    'discipline': ('duels', 'recoveries'), 'game_management': ('finishing', 'threat'),
+}
+
+
+def _team_context(topic, names, metrics, used):
+    selected = list(names)
+    for key in (topic, *_RELATED_TOPICS[topic]):
+        pool = TOPIC_METRICS[key] & metrics.keys()
+        for name in sorted(pool, key=lambda n: (n in used, -metrics[n].get('matchesCovered', 0), n)):
+            if len(selected) >= 4:
+                return selected
+            if _family(name) in {_family(n) for n in selected}:
+                continue
+            combined = set(selected) | {name}
+            if 'Expected Goals Set Play (xGSP)' in combined and combined & {
+                    'Expected Goals Corners (xGC)', 'Expected Goals Free Kicks (xGFK)'}:
+                continue
+            selected.append(name)
+    return selected
+
+
+def _fill_relative(cards, metrics, own, opponent, locale, sizes):
     used = {row['findingId'] for rows in cards.values() for row in rows}
     topics = _relative_topics(metrics, own, opponent)
+    used_metrics = {m['label'] for rows in cards.values() for card in rows for m in card['metrics']}
     for side, rows in cards.items():
         strong = side == 'strength'
         for score, topic, names in (reversed(topics) if strong else topics):
@@ -181,6 +211,13 @@ def _fill_relative(cards, metrics, own, opponent, locale):
                 break
             if topic in used or score == (topics[0][0] if strong else topics[-1][0]):
                 continue
+            selected = names[-sizes[0]:] if strong else names[:sizes[0]]
+            core = set(selected)
+            if sizes == TEAM_FINDING_SIZES:
+                selected = _team_context(topic, selected, metrics, used_metrics)
+            if len(selected) < min(sizes):
+                continue
+            used_metrics.update(selected)
             used.add(topic)
             if strong:
                 label = ('Göreceli güçlü yön', 'Relative strength')
@@ -193,11 +230,12 @@ def _fill_relative(cards, metrics, own, opponent, locale):
             rows.append({'findingId': topic, 'findingSide': side, 'relative': True,
                          'title': _RELATIVE_LABELS[topic][locale] + ' · ' + label[locale],
                          'description': description[locale],
-                         'metrics': [metrics[n] for n in (names[-FINDING_SIZES[0]:] if strong else names[:FINDING_SIZES[0]])],
+                         'metrics': [metrics[n] if n in core else {**metrics[n], 'detail': 'context'}
+                                     for n in selected],
                          'analysis': []})
 
 
-def _finding_options(own, opponent, lang, metrics):
+def _finding_options(own, opponent, lang, metrics, *, sizes=FINDING_SIZES):
     groups = {'strength': [], 'weakness': []}
     locale = 0 if lang == 'tr' else 1
     for topic, pool in TOPIC_METRICS.items():
@@ -224,7 +262,7 @@ def _finding_options(own, opponent, lang, metrics):
                     evidence.append((name, {**metric, 'detail': 'context'}, 0, False))
             evidence.sort(key=lambda row: (-row[2], row[0]))
             options = []
-            for size in FINDING_SIZES:
+            for size in sizes:
                 for selected in combinations(evidence, size):
                     names = {row[0] for row in selected if row[3]}
                     if not names or len(names) < size - 1:
@@ -244,7 +282,7 @@ def _finding_options(own, opponent, lang, metrics):
                         'metrics': [row[1] for row in selected], 'analysis': [],
                     }))
             options.sort(key=lambda row: -row[0])
-            for size in FINDING_SIZES:
+            for size in sizes:
                 groups[side].extend([option for option in options if len(option[2]['metrics']) == size][:4])
     pairs = []
     for side in ('strength', 'weakness'):
@@ -265,7 +303,7 @@ def _finding_options(own, opponent, lang, metrics):
     cards = {'strength': [item[2] for item in strengths],
              'weakness': [item[2] for item in weaknesses]}
     if any(len(rows) < 2 for rows in cards.values()):
-        _fill_relative(cards, metrics, own, opponent, locale)
+        _fill_relative(cards, metrics, own, opponent, locale, sizes)
     return tuple({'themes': rows, 'catalogVersion': CATALOG_VERSION, 'displayVersion': DISPLAY_VERSION}
                  for rows in cards.values())
 
@@ -437,94 +475,13 @@ def _attach_competition_matches(reports, team_id, profiles):
                 cell.setdefault('competitionMatches', []).append(group)
 
 
-_RECORDED_PROFILE_DIMENSIONS = {
-    'attack': (
-        ('attack_output', 'Hücum Üretimi', 'Attacking Output',
-         'Şut hacmi, fırsat kalitesi ve gol üretimi.', 'Shot volume, chance quality and scoring.',
-         ('Expected Goals', 'Shots Insidebox', 'Goals', 'Big Chances Created', 'Shots On Target', 'Shots Total')),
-        ('attack_progression', 'Hücumda İlerleme', 'Attacking Progression',
-         'Pas ve driplinglerle hücuma katkı.', 'Progression through passing and dribbling.',
-         ('Passes In Final Third', 'Key Passes', 'Successful Dribbles', 'Accurate Crosses', 'Dangerous Attacks', 'Passes')),
-        ('attack_scoring', 'Gol Üretimi', 'Scoring Output',
-         'Seçili maçlardaki gol üretimi.', 'Scoring across the selected matches.',
-         ('Goals',)),
-        ('attack_scoring_consistency', 'Gol Bulma Sürekliliği', 'Scoring Consistency',
-         'Gol bulunan maçların seçili maçlara oranı.', 'Share of selected matches with a goal scored.',
-         ('Scoring Matches (%)',)),
-    ),
-    'defence': (
-        ('defence_resistance', 'Rakibe Verilen Fırsatlar', 'Chances Allowed',
-         'Rakibin şutları, fırsat kalitesi ve gol üretimi.', 'Opposition shots, chance quality and scoring.',
-         ('Expected Goals Against (xGA)', 'Opponent Shots Insidebox', 'Goals Conceded', 'Opponent Big Chances Created',
-          'Opponent Shots On Target', 'Opponent Shots Total')),
-        ('defence_actions', 'Savunma Müdahaleleri', 'Defensive Actions',
-         'Top kazanımları ve savunma müdahalelerinin maç başı görünümü.', 'Ball wins and interventions per match.',
-         ('Ball Recovery', 'Interceptions', 'Tackles Won', 'Clearances', 'Blocks', 'Tackles')),
-        ('defence_goals_allowed', 'Gol Yeme Profili', 'Goals Allowed',
-         'Seçili maçlarda yenilen goller.', 'Goals conceded across the selected matches.',
-         ('Goals Conceded',)),
-        ('defence_clean_sheets', 'Gol Yemeden Tamamlama', 'Clean Sheets',
-         'Gol yenmeyen maçların seçili maçlara oranı.', 'Share of selected matches without conceding.',
-         ('Clean Sheets (%)',)),
-    ),
-}
-
-
-def _recorded_profile_themes(reports, team_id, lang, side, existing=()):
-    """Describe observable output when the tactical classifier lacks coverage."""
-    samples = defaultdict(list)
-    for report in reports:
-        teams = {int(team['id']): team for team in report.get('teams', []) if team.get('id')}
-        opponent = next((tid for tid in teams if tid != team_id), None)
-        own = _match_metrics(teams.get(team_id, {}))
-        other = _match_metrics(teams.get(opponent, {}))
-        values = {name: metric['value'] for name, metric in _comparison_metrics(own, other).items()}
-        if 'Goals' in other:
-            values.setdefault('Goals Conceded', other['Goals']['value'])
-        for score in report.get('scores') or []:
-            if score.get('description') != 'CURRENT':
-                continue
-            participant = int(score.get('participant_id') or 0)
-            goals = numeric((score.get('score') or {}).get('goals'))
-            if goals is not None and participant == team_id:
-                values['Goals'] = goals
-            elif goals is not None and participant == opponent:
-                values['Goals Conceded'] = goals
-        if 'Goals' in values:
-            values['Scoring Matches (%)'] = 100.0 * (values['Goals'] > 0)
-        if 'Goals Conceded' in values:
-            values['Clean Sheets (%)'] = 100.0 * (values['Goals Conceded'] == 0)
-        for name, value in values.items():
-            samples[name].append(value)
-
-    themes = list(existing)
-    used = {metric.get('sourceKey') or metric['label'] for theme in themes for metric in theme['metrics']}
-    for identity, title_tr, title_en, description_tr, description_en, names in _RECORDED_PROFILE_DIMENSIONS[side]:
-        if len(themes) >= 2:
-            break
-        available = sorted((name for name in names if name not in used and samples.get(name)),
-                           key=lambda name: (-len(samples[name]), names.index(name)))[:4]
-        if not available or (len(names) > 1 and available in (['Goals'], ['Goals Conceded'])):
-            continue
-        used.update(available)
-        themes.append({'styleId': identity, 'styleSide': side, 'title': title_tr if lang == 'tr' else title_en,
-                       'description': description_tr if lang == 'tr' else description_en, 'analysis': [],
-                       'metrics': [{'label': name, 'sourceKey': name, 'value': str(round(mean(samples[name]), 4)),
-                                    'basis': 'rate' if name.endswith('(%)') else 'perMatch', 'contributes': True,
-                                    'matchesCovered': len(samples[name])} for name in available]})
-    return themes
-
-
 def enrich_team_profiles(reports, team_id, lang, attack, defence):
     from .report import _team_player_metric_reports, build_team_report_attack_profile, build_team_report_defense_profile
 
     scopes = _competition_scopes(reports)
     if not scopes:
-        for profile, side in ((attack, 'attack'), (defence, 'defence')):
-            if len(profile['themes']) < 2:
-                profile['themes'] = _recorded_profile_themes(reports, team_id, lang, side, profile['themes'])
         own, opponent = _paired_performance(reports, team_id)
-        strengths, weaknesses = _finding_options(own, opponent, lang, _finding_metrics(own, opponent))
+        strengths, weaknesses = _finding_options(own, opponent, lang, _finding_metrics(own, opponent), sizes=TEAM_FINDING_SIZES)
     else:
         attack_scopes, defence_scopes, strong_scopes, weak_scopes = [], [], [], []
         for (league, season, phase), selected in scopes.items():
@@ -535,14 +492,11 @@ def enrich_team_profiles(reports, team_id, lang, attack, defence):
             else:
                 prepared_players = _team_player_metric_reports(selected)
                 scoped_attack = build_team_report_attack_profile(
-                    selected, team_id, {}, lang, include_analysis=False, minimum_style_metrics=3, prepared_player_reports=prepared_players,
+                    selected, team_id, {}, lang, include_analysis=False, prepared_player_reports=prepared_players,
                 )
                 scoped_defence = build_team_report_defense_profile(
-                    selected, team_id, {}, lang, include_analysis=False, minimum_style_metrics=3, prepared_player_reports=prepared_players,
+                    selected, team_id, {}, lang, include_analysis=False, prepared_player_reports=prepared_players,
                 )
-            for profile, side in ((scoped_attack, 'attack'), (scoped_defence, 'defence')):
-                if len(profile['themes']) < 2:
-                    profile['themes'] = _recorded_profile_themes(selected, team_id, lang, side, profile['themes'])
             own, opponent = _paired_performance(selected, team_id)
             metrics = _finding_metrics(own, opponent)
             _attach_competition_matches(selected, team_id, (
@@ -558,7 +512,7 @@ def enrich_team_profiles(reports, team_id, lang, attack, defence):
             scoped_metrics = {name: metric for name, metric in metrics.items()
                               if any(group['covered'] >= max(1, (group['matchCount'] + 1) // 2)
                                      and group['value'] != 0 for group in metric.get('competitionMatches', []))}
-            strength, weakness = _finding_options(own, opponent, lang, scoped_metrics)
+            strength, weakness = _finding_options(own, opponent, lang, scoped_metrics, sizes=TEAM_FINDING_SIZES)
             for rows, profile in ((attack_scopes, scoped_attack), (defence_scopes, scoped_defence),
                                   (strong_scopes, strength), (weak_scopes, weakness)):
                 rows.append({'competition': competition, **profile})

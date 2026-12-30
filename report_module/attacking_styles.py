@@ -62,7 +62,7 @@ def _distinct_metric_sets(options):
     return min(product(*options),key=objective)
 
 
-def select_team_styles(reports, team_id, lang='en', side='attack', single_match=False, minimum_metrics=4):
+def select_team_styles(reports, team_id, lang='en', side='attack', single_match=False, minimum_metrics=4, *, relative=False):
     if side not in {'attack', 'defence'}:
         raise ValueError('Unknown profile side')
     from coach_pool_module import profiles as evidence, tactics
@@ -121,13 +121,13 @@ def select_team_styles(reports, team_id, lang='en', side='attack', single_match=
         variation = sqrt(mean((v-average)**2 for v in values)) / max(abs(average), .001)
         catalog[key] = {**definition, 'seasons':[{'value':value, 'covered':len(observed), 'matches':len(samples), 'matchVariation':variation,'matchValues':values}]}
     selected, selected_fits, metric_options = [], [], []
-    for style in rank_styles(catalog, side, secondary_match=single_match):
+    for style in rank_styles(catalog, side, secondary_match=single_match, relative=relative):
         if style['coverage'] <= 0 or style['statisticalFit'] <= 0:
             continue
-        if side == 'attack' and not distinct_attack_candidate(style, selected_fits):
+        if not relative and side == 'attack' and not distinct_attack_candidate(style, selected_fits):
             continue
         options = _metric_options(style,catalog,side)
-        if not options and minimum_metrics == 3:
+        if not relative and not options and minimum_metrics == 3:
             options = _metric_options(style, catalog, side, count=3)
         if not options:
             continue

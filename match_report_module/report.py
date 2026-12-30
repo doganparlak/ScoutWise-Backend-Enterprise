@@ -1451,7 +1451,7 @@ def build_team_report_attack_profile(
     prepared_player_reports: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     from report_module.attacking_styles import STYLE_VERSION, select_team_styles, bind_selected_styles
-    selected_styles = select_team_styles(reports, team_id, lang, minimum_metrics=minimum_style_metrics)
+    selected_styles = select_team_styles(reports, team_id, lang, minimum_metrics=minimum_style_metrics, relative=not include_analysis)
     attacking_groups = ("contribution_impact", "shooting", "passing", "expected")
     team_name = next((str(team.get("name") or "") for report in reports for team in report.get("teams") or [] if int(team.get("id") or 0) == int(team_id)), "Takım" if lang == "tr" else "The team")
     team_evidence = {
@@ -1537,7 +1537,7 @@ def build_team_report_attack_profile(
         player.update({"minutes": round(player["minutes"]), "averageRating": round(rating, 2), "metrics": compact, "attackScore": round(attack_score + rating + role_bonus, 2)})
         candidates.append(player)
     candidates.sort(key=lambda row: (-row["attackScore"], -row["averageRating"], -row["minutes"]))
-    shortlist = candidates[:8]
+    shortlist = candidates[:8] if include_analysis else candidates
     def metric_cell(name: str, value: Any, basis: str = "per90") -> dict[str, str]:
         try:
             numeric = float(value)
@@ -1593,7 +1593,7 @@ def build_team_report_defense_profile(
 ) -> dict[str, Any]:
     """Build a selected-match defensive identity without goalkeeper-save evidence."""
     from report_module.attacking_styles import DEFENCE_STYLE_VERSION as STYLE_VERSION, select_team_styles, bind_selected_styles
-    selected_styles = select_team_styles(reports, team_id, lang, side='defence', minimum_metrics=minimum_style_metrics)
+    selected_styles = select_team_styles(reports, team_id, lang, side='defence', minimum_metrics=minimum_style_metrics, relative=not include_analysis)
     groups = ("defending", "errors_discipline")
     excluded = (
         "save", "kurtar", "offside", "ofsayt", "shot off target",
@@ -1664,7 +1664,7 @@ def build_team_report_defense_profile(
             player.update({"minutes": round(player["minutes"]), "metrics": compact, "defenseScore": round(score, 2)})
             candidates.append(player)
     candidates.sort(key=lambda row: (-row["defenseScore"], -row["minutes"]))
-    shortlist = candidates[:8]
+    shortlist = candidates[:8] if include_analysis else candidates
 
     def cell(name: str, value: Any, basis: str) -> dict[str, str]:
         numeric = float(value)
