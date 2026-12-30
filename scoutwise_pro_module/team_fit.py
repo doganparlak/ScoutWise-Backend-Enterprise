@@ -503,6 +503,25 @@ def _shared_report(key, generate):
             _inflight.pop(key, None)
 
 
+def team_role_profiles(db, player_id, roles, peers):
+    """Load discovery percentiles once, using only positions eligible for this comparison."""
+    from .discovery import discovery_config
+    from .strategy_priorities import FAMILY
+    positions = {int(player_id): roles, **{int(p['playerId']): p['roles'] for p in peers}}
+    rows = db.execute(text("""SELECT player_id, roles FROM player_discovery_scores
+        WHERE status = 'eligible' AND player_id = ANY(:ids)"""), {'ids': list(positions)})
+    profiles = {}
+    for pid, stats in rows:
+        profiles[str(pid)] = [
+            {'position': code if code in ('LM', 'RM') else FAMILY[code], 'stats': stats[code]}
+            for code in positions[int(pid)] if code in FAMILY and isinstance((stats or {}).get(code), dict)
+        ]
+    return {'candidate': profiles.pop(str(player_id), []), 'peers': profiles,
+            'categories': [{'key': c['key'], 'groups': [
+                {k: g[k] for k in ('key', 'en', 'tr')} for g in c['groups']
+            ]} for c in discovery_config()['categories']]}
+
+
 def get_team_fit(db, payload: TeamFitIn, accept_language, *, cache_owner=None):
     from scoutwise_pro_module.model import CHAT_LLM
     lang = normalize_lang(accept_language) or 'en'
@@ -541,8 +560,7 @@ def get_team_fit(db, payload: TeamFitIn, accept_language, *, cache_owner=None):
         for row in report.get('lineups') or []:
             if int(row.get('team_id') or 0) == payload.teamId and row.get('player_id') and metrics(row).get('Minutes Played', 0) > 0:
                 appearances[int(row['player_id'])].append(row)
-    ids = list(appearances)
-    # Include current squad members even when they did not appear in the season.
+    # An appearance before a transfer is not proof of current squad membership.
     # Restrict metrics and role counts to this team, never previous clubs.
     peer_rows = db.execute(text("""SELECT pc.player_id, pc.player_name, pc.position_counts,
             pc.match_count, pc.stats,
@@ -550,13 +568,13 @@ def get_team_fit(db, payload: TeamFitIn, accept_language, *, cache_owner=None):
              WHERE image.player_id = pc.player_id AND image.image_status = 'available'
              LIMIT 1) AS image_url
         FROM player_comp_data pc
-        WHERE pc.team_id = :team_id AND pc.league_id = :league_id AND (pc.player_id = ANY(:ids) OR EXISTS (
+        WHERE pc.team_id = :team_id AND pc.league_id = :league_id AND EXISTS (
             SELECT 1 FROM player_data current_player
             WHERE (CASE WHEN (current_player.metadata->>'player_id') ~ '^[0-9]+([.]0+)?$'
                         THEN trunc((current_player.metadata->>'player_id')::numeric)::text
                         ELSE NULL END) = pc.player_id::text
               AND current_player.metadata->>'team_id' = CAST(:team_id AS text)
-        ))"""), {'ids': ids, 'team_id': payload.teamId, 'league_id': payload.leagueId}).mappings().all()
+        )"""), {'team_id': payload.teamId, 'league_id': payload.leagueId}).mappings().all()
     counts = defaultdict(lambda: defaultdict(float))
     stored_rows = defaultdict(list)
     for row in peer_rows:
@@ -673,4 +691,9 @@ CLASSIFICATION FOR THIS ASSESSMENT: fixed_verdict is null. Choose exactly one ve
         response['comparedRoleGroups'] = comparison_role_groups(group for group in candidate_groups if group in peer_groups)
         return response
 
-    return _shared_report(cache_key, generate) if cache_owner else generate()
+    result = _shared_report(cache_key, generate) if cache_owner else generate()
+    candidate_id = number(metadata.get("player_id"))
+    if not peers or not candidate_id:
+        return result
+    # Keep supplemental data out of the prompt, verdict and shared report cache.
+    return {**result, 'roleProfiles': team_role_profiles(db, int(candidate_id), roles, peers)}

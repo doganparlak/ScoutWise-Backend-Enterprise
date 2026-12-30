@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Dict
 
 from fastapi import HTTPException
+from scoutwise_pro_module.strategy_priorities import valid_plan
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -35,6 +36,8 @@ def get_strategy(db: Session, user_id: str) -> EnterpriseProStrategyOut:
 
 
 def save_strategy(db: Session, user_id: str, payload: EnterpriseProStrategyIn) -> EnterpriseProStrategyOut:
+    if payload.strategy.strip() and not valid_plan(payload.strategy.strip()):
+        raise HTTPException(422, "Select a valid game plan")
     row = db.execute(
         text(
             """
@@ -81,6 +84,8 @@ def list_strategies(db: Session, user_id: str) -> list[EnterpriseProStrategySave
 
 
 def save_named_strategy(db: Session, user_id: str, payload: EnterpriseProStrategySavedIn) -> EnterpriseProStrategySavedOut:
+    if not valid_plan(payload.strategy.strip()):
+        raise HTTPException(422, "Select a valid game plan")
     row = db.execute(
         text(
             """

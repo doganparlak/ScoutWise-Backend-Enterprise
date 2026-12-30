@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from api_module.utilities import normalize_lang
 from matchup_module.comparison import _fetch_player_metadata
 from scoutwise_pro_module.competition_profile import competition_position_counts, competition_profile, load_competition_candidate
-from scoutwise_pro_module.team_fit import eligible_roles, _shared_report
+from scoutwise_pro_module.team_fit import eligible_roles, _shared_report, team_role_profiles
 from scoutwise_pro_module.comparison_insights import ComparisonCategoryEvidence
 from scoutwise_pro_module.league_fit_verdict import display_verdict, weighted_verdict, VERDICT_LABELS
 
@@ -108,6 +108,7 @@ def league_fit_data(db, payload, *, cache_owner=None):
     for row in rows:
         peers[row['player_id']].append(row)
     cohort = []
+    role_peers = []
     cohort_groups = set()
     for records in peers.values():
         if sum(float((row.get('stats') or {}).get('minutes_played') or 0)
@@ -117,6 +118,7 @@ def league_fit_data(db, payload, *, cache_owner=None):
         shared_groups = groups.keys() & {ROLE_GROUP.get(role, role) for role in peer_roles}
         if shared_groups:
             cohort.append(competition_profile(records))
+            role_peers.append({'playerId': records[0]['player_id'], 'roles': peer_roles})
             cohort_groups.update(shared_groups)
     if not cohort:
         raise HTTPException(status_code=422, detail='No eligible league players')
@@ -133,6 +135,10 @@ def league_fit_data(db, payload, *, cache_owner=None):
     data = {'league': aggregate, 'roles': list(roles), 'comparedRoleGroups': compared_groups, 'playerName': candidate['player_name'],
             'candidate': {'id': str(payload.playerId), 'content': candidate},
             'cohort': [{'id': str(peer['player_id']), 'content': peer} for peer in cohort]}
+    # Profile snapshots are display data only, never inputs to the league verdict.
+    if metadata.get('player_id'):
+        profiles = team_role_profiles(db, int(float(metadata['player_id'])), roles, role_peers)
+        data['roleProfiles'] = {**profiles, 'peers': [r for r in profiles['peers'].values() if r]}
     if cache_owner:
         compact = {k: data[k] for k in ('league', 'roles', 'comparedRoleGroups', 'playerName')}
         token = token_urlsafe(24)
