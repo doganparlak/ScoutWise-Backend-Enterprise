@@ -32,8 +32,12 @@ INITIALIZE = "/payment/iyzipos/checkoutform/initialize/auth/ecom"
 RETRIEVE = "/payment/iyzipos/checkoutform/auth/ecom/detail"
 CALLBACK_PATH = "/api/enterprise/payments/iyzico/callback"
 PACKAGE_AMOUNTS_MINOR = {
-    25: 37475, 100: 129900, 250: 299750, 500: 499500,
-    1000: 750000, 2000: 1199900, 5000: 2499900, 10000: 3999900,
+    25: 29999,
+    100: 99999,
+    250: 229999,
+    500: 379999,
+    1000: 599999,
+    2000: 939999,
 }
 
 
