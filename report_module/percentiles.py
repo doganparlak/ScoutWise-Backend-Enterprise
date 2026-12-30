@@ -1,4 +1,4 @@
-"""Domestic-league report benchmarks from stored per-appearance averages.
+"""Domestic and UEFA club report benchmarks from stored per-appearance averages.
 
 No metric is zero-filled. A player's league stints are combined before rates
 are derived. Percentiles use equal player weights, tied midranks, and the same
@@ -19,7 +19,7 @@ from scoutwise_pro_module.team_fit import eligible_roles
 
 MIN_MINUTES = 300
 MIN_PEERS = 5
-BENCHMARK_VERSION = 11
+BENCHMARK_VERSION = 12
 
 # Explicit source mappings avoid guessing formulas from display labels.
 COUNTS = {
@@ -214,13 +214,14 @@ def build_domestic_percentiles(db, metadata, *, include_scopes=False):
     player_id = number(metadata.get('player_id'))
     if not player_id:
         return {'version': BENCHMARK_VERSION, 'competitions': [], 'computationMs': 0}
+    uefa_ids = (2, 5, 2286)  # Champions, Europa and Conference League
     all_rows = db.execute(text("""SELECT player_id, team_id, team_name, league_id, league_name, league_image_path,
         league_type, league_sub_type, gender, match_count, position_counts, stats
         FROM player_comp_data
         WHERE player_id = :player_id
-          AND (:include_scopes OR (league_type = 'league' AND league_sub_type = 'domestic'))
-        ORDER BY league_id, team_id"""), {'player_id': int(player_id), 'include_scopes': include_scopes}).mappings().all()
-    rows = [row for row in all_rows if row['league_type'] == 'league' and row['league_sub_type'] == 'domestic']
+          AND (:include_scopes OR (league_type = 'league' AND (league_sub_type = 'domestic' OR league_id IN :uefa_ids)))
+        ORDER BY league_id, team_id"""), {'player_id': int(player_id), 'include_scopes': include_scopes, 'uefa_ids': uefa_ids}).mappings().all()
+    rows = [row for row in all_rows if row['league_type'] == 'league' and (row['league_sub_type'] == 'domestic' or row['league_id'] in uefa_ids)]
     league_ids = list({row['league_id'] for row in rows})
     if not league_ids and not include_scopes:
         return {'version': BENCHMARK_VERSION, 'competitions': [], 'computationMs': round((perf_counter()-start)*1000, 2)}
@@ -320,6 +321,8 @@ def build_domestic_percentiles(db, metadata, *, include_scopes=False):
     # pooled profile with the selected stint so the target is counted once.
     pdf_candidates = []
     for competition in competitions:
+        if competition['leagueId'] in uefa_ids:
+            continue
         own_rows = [r for r in rows if r['league_id'] == competition['leagueId']
                     and current_team_id and r['team_id'] == int(current_team_id)]
         pdf_source = aggregate(own_rows)
