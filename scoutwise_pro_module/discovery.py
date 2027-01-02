@@ -153,11 +153,11 @@ class DiscoveryIn(BaseModel):
         return self
 
 
-def player_metrics(metadata, include_context=False, *, fixed_units=()):
+def player_metrics(metadata, include_context=False, *, fixed_units=(), minimum_minutes=DISCOVERY_MIN_MINUTES):
     minutes = number(metadata.get('Minutes Played'))
     matches = number(metadata.get('match_count'))
     # Stored player_data action metrics and minutes are per-match averages.
-    if not minutes or minutes <= 0 or not matches or minutes * matches < DISCOVERY_MIN_MINUTES:
+    if not minutes or minutes <= 0 or not matches or round(minutes * matches, 8) < minimum_minutes:
         return {}
     result={}
     names={item.lstrip('-') for bundle in BUNDLES.values() for item in bundle}
@@ -354,7 +354,7 @@ def _ranking_settings(user_id, payload, strategy, role=None):
     return payload.model_copy(update={'useWeights': True, 'weights': weights, 'groupWeights': groups})
 
 
-def _rank_precomputed(db, ranking, filters, choices, limit, role_profiles=None):
+def _rank_precomputed(db, ranking, filters, choices, limit, role_profiles=None, *, evidence_axis=None, above=-1, eligible_ids=None, scope_cache=None):
     """Score global role percentiles, preserving subgroup coverage and role-specific budgets."""
     from sqlalchemy import text
     from player_pool_module.player_pool import PLAYER_IMAGE_JOIN, _player_rows
@@ -364,13 +364,32 @@ def _rank_precomputed(db, ranking, filters, choices, limit, role_profiles=None):
     filtered = any(filters.values()) or any(choices.values()) or bool(ranking.excludedPlayerKeys)
     scope, restrict = '', ''
     if filtered:
-        query, bindings = search_players(db, filters, candidate_choices=choices, discovery_scope=True)
-        params.update(bindings)
-        scope = f"pool AS MATERIALIZED ({query}),"
-        restrict = """JOIN pool ON pool.pid = s.player_id
-            AND (CAST(:excluded AS text[]) IS NULL OR
-                 'player:' || s.player_id::text <> ALL(CAST(:excluded AS text[]))
-                 AND 'row:' || pool.id::text <> ALL(CAST(:excluded AS text[])))"""
+        if scope_cache is not None and eligible_ids is not None and evidence_axis and not ranking.excludedPlayerKeys:
+            # Squad optimization only. Share row identities within one request,
+            # never across exact / age / expiry windows or different users.
+            cache_key = json.dumps([filters, choices], sort_keys=True)
+            if cache_key not in scope_cache:
+                query, bindings = search_players(db, filters, candidate_choices=choices, discovery_scope=True)
+                scope_cache[cache_key] = db.execute(text(query), bindings).all()
+            allowed = set(eligible_ids)
+            pairs = [(rid, pid) for rid, pid in scope_cache[cache_key] if pid in allowed]
+            if not pairs:
+                return {'players': [], 'shortlistCount': 0, 'eligibleCount': 0, 'hasMore': False}
+            params['row_ids'], params['player_ids'] = map(list, zip(*pairs))
+            scope = """pool AS MATERIALIZED (
+                SELECT * FROM unnest(CAST(:row_ids AS bigint[]), CAST(:player_ids AS bigint[])) AS t(id,pid)
+            ),"""
+            restrict = "JOIN pool ON pool.pid = s.player_id"
+            # Already intersected above. Keep the exact (row, player) check below.
+            eligible_ids = None
+        else:
+            query, bindings = search_players(db, filters, candidate_choices=choices, discovery_scope=True)
+            params.update(bindings)
+            scope = f"pool AS MATERIALIZED ({query}),"
+            restrict = """JOIN pool ON pool.pid = s.player_id
+                AND (CAST(:excluded AS text[]) IS NULL OR
+                     'player:' || s.player_id::text <> ALL(CAST(:excluded AS text[]))
+                     AND 'row:' || pool.id::text <> ALL(CAST(:excluded AS text[])))"""
 
     # Generate only from the fixed server-side vocabulary. User values are bound parameters.
     categories = []
@@ -410,6 +429,17 @@ def _rank_precomputed(db, ranking, filters, choices, limit, role_profiles=None):
     if not categories:
         return {'players': [], 'shortlistCount': 0, 'eligibleCount': 0, 'hasMore': False}
 
+    # Apply the role evidence threshold before LIMIT so a lower-ranked exact match
+    # cannot be displaced by a near match. Ordinary Discovery keeps its own policy.
+    evidence_filter = ""
+    if eligible_ids is not None:
+        params['eligible_ids'] = eligible_ids
+        evidence_filter = "AND s.player_id = ANY(CAST(:eligible_ids AS bigint[]))"
+    elif evidence_axis and 'row_ids' not in params:
+        params.update(axis=evidence_axis, above=above)
+        evidence_filter = "AND round((r.stats->>:axis)::numeric * 100, 1) > :above"
+    # With criteria, hydrate only the same row that passed the strict pool filters.
+    checked_row = "JOIN pool checked ON checked.id=p.id AND checked.pid=winners.player_id" if filtered and evidence_axis else ""
     # Match the existing expression index on player_data. Hydrate only the winners.
     sql = f"""
         WITH {scope}
@@ -425,7 +455,7 @@ def _rank_precomputed(db, ranking, filters, choices, limit, role_profiles=None):
             FROM (VALUES {', '.join(categories)}) AS g(applicable,w,budget,numerator,used)
             WHERE applicable AND w > 0 AND budget > 0
           ) v
-          WHERE s.status='eligible' AND v.coverage >= 0.6
+          WHERE s.status='eligible' AND v.coverage >= 0.6 {evidence_filter}
             AND (CAST(:roles AS text[]) IS NULL OR r.role=ANY(CAST(:roles AS text[])))
           ORDER BY s.player_id,v.score DESC,v.coverage DESC,r.role
         ), winners AS MATERIALIZED (
@@ -438,6 +468,7 @@ def _rank_precomputed(db, ranking, filters, choices, limit, role_profiles=None):
         JOIN player_data p ON
           CASE WHEN p.metadata->>'player_id' ~ '^[0-9]+([.]0+)?$'
                THEN trunc((p.metadata->>'player_id')::numeric)::text ELSE NULL END = winners.player_id::text
+        {checked_row}
         {PLAYER_IMAGE_JOIN}
         ORDER BY winners.score DESC,winners.coverage DESC,winners.player_id
     """
@@ -446,6 +477,8 @@ def _rank_precomputed(db, ranking, filters, choices, limit, role_profiles=None):
     players = _player_rows(rows)
     for player, row in zip(players, rows):
         _add_card(player, row['role'], row['strengths'], row['score'])
+        if evidence_axis:
+            player['evidence'] = row['strengths']
     return {'players': players, 'shortlistCount': min(total, DISCOVERY_SHORTLIST_SIZE),
             'eligibleCount': total, 'hasMore': False}
 

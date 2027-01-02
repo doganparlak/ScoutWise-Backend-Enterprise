@@ -50,6 +50,7 @@ from scoutwise_pro_module.comparison_insights import ProComparisonInsightsIn, ge
 from scoutwise_pro_module.team_fit import TeamFitIn, get_team_fit
 from scoutwise_pro_module.similar_players import SimilarPlayersIn, similar_players, similarity_eligibility
 from scoutwise_pro_module.discovery import DiscoveryIn, discovery_config, discover_players
+from scoutwise_pro_module.squad_optimization import router as squad_router
 from scoutwise_pro_module.strategy_fit import StrategyFitIn, strategy_fit
 from scoutwise_pro_module.league_fit import LeagueFitIn, LeagueFitInsightsIn, league_fit_data, league_fit_insights
 from api_module.database import SessionLocal, get_db
@@ -247,6 +248,7 @@ def require_enterprise_admin(db: Session, user_id: str, accept_language: str | N
         raise HTTPException(status_code=403, detail=msg("admin_only", accept_language))
 
 app = FastAPI(title="ScoutWise Enterprise Backend")
+app.include_router(squad_router)
 app.include_router(iyzico_sandbox_router)
 app.include_router(paytr_router)
 app.include_router(paytr_refunds_router)

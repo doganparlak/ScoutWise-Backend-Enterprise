@@ -18,7 +18,7 @@ from player_pool_module.utilities import (
 
 
 SEARCH_LIMIT = 100
-DISCOVERY_MIN_MINUTES = 450
+DISCOVERY_MIN_MINUTES = 300
 
 # Shared by normal full-profile search and final-winner hydration.
 PLAYER_IMAGE_JOIN = """
@@ -214,7 +214,7 @@ def search_players(db: Session, filters: Dict[str, Any], *, all_matches: bool = 
           AND {age} > 0 AND {age} <= 1.7976931348623157e308::numeric
           AND CARDINALITY(discovery_eligibility.roles) > 0
           AND {minutes} > 0 AND {matches} > 0
-          -- Averaged minutes can multiply back to 449.99999999999993 for 450 minutes.
+          -- Averaged minutes can multiply back to 299.99999999999994 for 300 minutes.
           AND round({minutes} * {matches}, 8) >= {DISCOVERY_MIN_MINUTES}
           AND (SELECT COUNT(DISTINCT CAST(:eligibility_metric_names AS jsonb)->>field.key)
                FROM jsonb_each_text(metadata) AS field(key, value)

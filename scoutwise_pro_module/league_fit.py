@@ -20,7 +20,7 @@ from matchup_module.comparison import _fetch_player_metadata
 from scoutwise_pro_module.competition_profile import competition_position_counts, competition_profile, load_competition_candidate
 from scoutwise_pro_module.team_fit import eligible_roles, _shared_report, team_role_profiles
 from scoutwise_pro_module.comparison_insights import ComparisonCategoryEvidence
-from scoutwise_pro_module.league_fit_verdict import display_verdict, weighted_verdict, VERDICT_LABELS
+from scoutwise_pro_module.league_fit_verdict import display_verdict, weighted_verdict, VERDICT_LABELS, LEAGUE_FIT_MIN_MINUTES
 
 class LeagueFitIn(BaseModel):
     discoveryContext: DiscoveryAnalysisContext | None = None
@@ -86,7 +86,7 @@ def _assessment(context):
 
 
 def _context_key(owner, payload, token):
-    return (owner, payload.playerId, payload.leagueId, token)
+    return (owner, payload.playerId, payload.leagueId, LEAGUE_FIT_MIN_MINUTES, token)
 
 
 def league_fit_data(db, payload, *, cache_owner=None):
@@ -99,7 +99,7 @@ def league_fit_data(db, payload, *, cache_owner=None):
         raise HTTPException(status_code=404, detail='League not found')
     candidate = load_competition_candidate(db, metadata, payload.leagueId, league['league_sub_type'])
     roles = eligible_roles(candidate)
-    if not roles or float(candidate.get('minutes_played') or 0) <= 0:
+    if not roles or round(float(candidate.get('minutes_played') or 0) * candidate['match_count'],8) < LEAGUE_FIT_MIN_MINUTES:
         raise HTTPException(status_code=422, detail='Position or minutes data unavailable')
     rows = db.execute(text('SELECT * FROM player_comp_data WHERE league_id = :league AND player_id <> :player'),
                       {'league': payload.leagueId, 'player': metadata.get('player_id')}).mappings().all()
@@ -111,8 +111,8 @@ def league_fit_data(db, payload, *, cache_owner=None):
     role_peers = []
     cohort_groups = set()
     for records in peers.values():
-        if sum(float((row.get('stats') or {}).get('minutes_played') or 0)
-               * float(row.get('match_count') or 0) for row in records) < 90:
+        if round(sum(float((row.get('stats') or {}).get('minutes_played') or 0)
+               * float(row.get('match_count') or 0) for row in records),8) < LEAGUE_FIT_MIN_MINUTES:
             continue
         peer_roles = eligible_roles({'position_counts': competition_position_counts(records)})
         shared_groups = groups.keys() & {ROLE_GROUP.get(role, role) for role in peer_roles}
@@ -212,5 +212,5 @@ def league_fit_insights(db, payload, language, *, cache_owner=None):
 
     if not cache_owner:
         return generate()
-    key = ['league-fit', cache_owner, payload.playerId, payload.leagueId, lang, evidence]
+    key = ['league-fit', LEAGUE_FIT_MIN_MINUTES, cache_owner, payload.playerId, payload.leagueId, lang, evidence]
     return _shared_report(sha256(json.dumps(key, sort_keys=True, ensure_ascii=False).encode()).digest(), generate)

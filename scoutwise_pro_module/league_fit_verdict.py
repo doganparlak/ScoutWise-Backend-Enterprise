@@ -14,6 +14,7 @@ from scoutwise_pro_module.team_fit import eligible_roles
 
 METRICS = {name.lstrip('-') for names in BUNDLES.values() for name in names}
 NEGATIVE = {name[1:] for names in BUNDLES.values() for name in names if name.startswith('-')}
+LEAGUE_FIT_MIN_MINUTES = 300
 COVERED_AVERAGES = frozenset({'Shooting Performance'})
 BANDS = ((60, 'strong'), (50, 'conditional'), (40, 'limited'), (0, 'weak'))
 VERDICT_LABELS = {
@@ -51,7 +52,7 @@ CANONICAL.update({metric_key(alias): name for name, aliases in ALIASES.items() f
 def profile_metrics(profile):
     canonical = {CANONICAL[metric_key(key)]: value for key, value in profile.items() if metric_key(key) in CANONICAL}
     canonical['match_count'] = profile.get('match_count')
-    return player_metrics(canonical, fixed_units=COVERED_AVERAGES)
+    return player_metrics(canonical, fixed_units=COVERED_AVERAGES, minimum_minutes=LEAGUE_FIT_MIN_MINUTES)
 
 
 def weighted_verdict(candidate, cohort):

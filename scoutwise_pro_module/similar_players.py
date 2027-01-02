@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from matchup_module.comparison import _fetch_player_metadata
-from player_pool_module.player_pool import search_players, fetch_player_rows_by_ids
+from player_pool_module.player_pool import DISCOVERY_MIN_MINUTES, search_players, fetch_player_rows_by_ids
 from scoutwise_pro_module.discovery import ALIASES, BUNDLES, CONTEXT_METRICS, CATEGORY_DEFINITIONS, CONTEXT_BUNDLES, DiscoveryFilters, player_metrics, discovery_roles, discovery_search_roles
 
 from scoutwise_pro_module.similarity_weights import feature_weights
@@ -166,7 +166,7 @@ def source_is_eligible(source):
 def similarity_eligibility(db, payload):
     # One player lookup only: never fetch/rank the candidate pool during precheck.
     source = load_similarity_source(db, payload.playerId)
-    return {'eligible': source_is_eligible(source), 'minimumMinutes': 90,
+    return {'eligible': source_is_eligible(source), 'minimumMinutes': DISCOVERY_MIN_MINUTES,
             'minimumMetrics': MIN_COMMON_METRICS, 'minimumCategories': MIN_CATEGORIES}
 
 
@@ -213,7 +213,7 @@ def similar_players(db, payload):
         raise HTTPException(status_code=422, detail='similarity_source_insufficient')
 
     filters = payload.filters.model_dump(mode='json', exclude_none=True)
-    cache_key = (db.get_bind(), revision, payload.playerId, json.dumps(filters, sort_keys=True))
+    cache_key = (db.get_bind(), revision, DISCOVERY_MIN_MINUTES, payload.playerId, json.dumps(filters, sort_keys=True))
     ranked = None
     if revision is not None:
         with _rank_cache_lock:
